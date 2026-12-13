@@ -2,6 +2,7 @@ import matplotlib.pyplot as plt
 import networkx as nx
 
 from city_map import create_city_map
+from graph_utils import open_edge_options, outgoing_neighbors
 
 
 def breadth_first_search(road_graph, start, hospitals):
@@ -30,8 +31,8 @@ def breadth_first_search(road_graph, start, hospitals):
 
         # This node is expanded because BFS checks its neighboring roads.
         expanded_count += 1
-        for neighbor in road_graph.neighbors(current):
-            if road_graph[current][neighbor].get("condition", "normal") == "blocked":
+        for neighbor in outgoing_neighbors(road_graph, current):
+            if not open_edge_options(road_graph, current, neighbor):
                 continue
             if neighbor not in parent:
                 parent[neighbor] = current
@@ -57,7 +58,14 @@ def calculate_route_distance(road_graph, route):
     for index in range(len(route) - 1):
         start = route[index]
         end = route[index + 1]
-        total_distance += road_graph[start][end]["distance_km"]
+        edge = min(
+            open_edge_options(road_graph, start, end),
+            key=lambda data: float(data.get("distance_km", float("inf"))),
+            default=None,
+        )
+        if edge is None:
+            return float("inf")
+        total_distance += float(edge["distance_km"])
     return total_distance
 
 

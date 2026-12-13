@@ -5,6 +5,7 @@ import networkx as nx
 
 from bfs import breadth_first_search
 from city_map import create_city_map
+from graph_utils import best_open_edge, outgoing_neighbors
 
 
 def uniform_cost_search(road_graph, start, hospitals):
@@ -39,10 +40,11 @@ def uniform_cost_search(road_graph, start, hospitals):
 
         # This intersection is expanded when its neighboring roads are checked.
         expanded_count += 1
-        for neighbor in road_graph.neighbors(current):
-            if road_graph[current][neighbor].get("condition", "normal") == "blocked":
+        for neighbor in outgoing_neighbors(road_graph, current):
+            edge = best_open_edge(road_graph, current, neighbor)
+            if edge is None:
                 continue
-            road_time = road_graph[current][neighbor]["travel_time"]
+            road_time = float(edge["travel_time"])
             new_cost = current_cost + road_time
 
             if neighbor not in best_cost or new_cost < best_cost[neighbor]:
@@ -70,7 +72,10 @@ def calculate_route_time(road_graph, route):
     for index in range(len(route) - 1):
         start = route[index]
         end = route[index + 1]
-        total_time += road_graph[start][end]["travel_time"]
+        edge = best_open_edge(road_graph, start, end)
+        if edge is None:
+            return float("inf")
+        total_time += float(edge["travel_time"])
     return total_time
 
 

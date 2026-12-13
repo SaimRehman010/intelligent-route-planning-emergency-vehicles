@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import networkx as nx
 
 from city_map import create_city_map
+from graph_utils import best_open_edge, iter_edges, outgoing_neighbors
 
 
 def euclidean_distance(positions, first, second):
@@ -14,11 +15,50 @@ def euclidean_distance(positions, first, second):
     return math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
 
 
+def geographic_distance_m(positions, first, second):
+    """Return great-circle distance in metres for WGS84 node positions."""
+    longitude_1, latitude_1 = positions[first]
+    longitude_2, latitude_2 = positions[second]
+    earth_radius_m = 6_371_000
+    latitude_1 = math.radians(latitude_1)
+    latitude_2 = math.radians(latitude_2)
+    latitude_change = latitude_2 - latitude_1
+    longitude_change = math.radians(longitude_2 - longitude_1)
+    value = (
+        math.sin(latitude_change / 2) ** 2
+        + math.cos(latitude_1) * math.cos(latitude_2)
+        * math.sin(longitude_change / 2) ** 2
+    )
+    return 2 * earth_radius_m * math.asin(min(1.0, math.sqrt(value)))
+
+
 def make_heuristic(road_graph, positions, hospitals):
     """Build an admissible estimate of time remaining to a hospital."""
+    if road_graph.graph.get("coordinate_system") == "WGS84":
+        maximum_speed_kph = max(
+            (
+                float(data["speed_kph"])
+                for _, _, _, data in iter_edges(road_graph)
+                if data.get("condition", "normal") != "blocked"
+                and float(data.get("speed_kph", 0)) > 0
+            ),
+            default=0.0,
+        )
+
+        def geographic_estimate(node):
+            if maximum_speed_kph <= 0:
+                return 0.0
+            distance_m = min(
+                geographic_distance_m(positions, node, hospital)
+                for hospital in hospitals
+            )
+            return distance_m / 1000.0 / maximum_speed_kph * 60.0
+
+        return geographic_estimate
+
     # Find the smallest travel-time cost for one unit of straight-line map distance.
     minimum_time_per_map_unit = float("inf")
-    for start, end, details in road_graph.edges(data=True):
+    for start, end, _, details in iter_edges(road_graph):
         if details.get("condition", "normal") == "blocked":
             continue
         edge_length = euclidean_distance(positions, start, end)
@@ -46,7 +86,32 @@ def heuristic_is_admissible(road_graph, positions):
     if any(node not in positions for node in road_graph.nodes):
         return False
 
-    for start, end, details in road_graph.edges(data=True):
+    if road_graph.graph.get("coordinate_system") == "WGS84":
+        edges = [
+            (start, end, data)
+            for start, end, _, data in iter_edges(road_graph)
+            if data.get("condition", "normal") != "blocked"
+        ]
+        maximum_speed_kph = max(
+            (float(data.get("speed_kph", 0)) for _, _, data in edges),
+            default=0.0,
+        )
+        if maximum_speed_kph <= 0:
+            return False
+        for start, end, data in edges:
+            speed_kph = float(data.get("speed_kph", 0))
+            travel_time = float(data.get("travel_time", -1))
+            if speed_kph <= 0 or travel_time < 0:
+                return False
+            straight_line_min = (
+                geographic_distance_m(positions, start, end)
+                / 1000.0 / maximum_speed_kph * 60.0
+            )
+            if travel_time + 1e-9 < straight_line_min:
+                return False
+        return True
+
+    for start, end, _, details in iter_edges(road_graph):
         if details.get("condition", "normal") == "blocked":
             continue
         if details.get("travel_time", -1) < 0:
@@ -99,10 +164,11 @@ def a_star_search(road_graph, positions, start, hospitals):
 
         # This node is expanded when we examine its neighboring roads.
         expanded_count += 1
-        for neighbor in road_graph.neighbors(current):
-            if road_graph[current][neighbor].get("condition", "normal") == "blocked":
+        for neighbor in outgoing_neighbors(road_graph, current):
+            edge = best_open_edge(road_graph, current, neighbor)
+            if edge is None:
                 continue
-            road_time = road_graph[current][neighbor]["travel_time"]
+            road_time = float(edge["travel_time"])
             new_cost = current_cost + road_time
 
             if neighbor not in best_cost or new_cost < best_cost[neighbor]:

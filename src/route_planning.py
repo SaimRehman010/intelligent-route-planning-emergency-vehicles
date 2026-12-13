@@ -1,6 +1,7 @@
 """A* dispatch planning, UCS verification, hospital choice, and alternatives."""
 
 from astar import a_star_search, heuristic_is_admissible
+from graph_utils import best_open_edge, set_edge_pair_condition
 from ucs import uniform_cost_search
 
 
@@ -13,7 +14,10 @@ def route_distance(road_graph, route):
     for index in range(len(route) - 1):
         first = route[index]
         second = route[index + 1]
-        distance += road_graph[first][second]["distance_km"]
+        edge = best_open_edge(road_graph, first, second)
+        if edge is None:
+            return float("inf")
+        distance += float(edge["distance_km"])
     return distance
 
 
@@ -26,7 +30,10 @@ def route_time(road_graph, route):
     for index in range(len(route) - 1):
         first = route[index]
         second = route[index + 1]
-        total_time += road_graph[first][second]["travel_time"]
+        edge = best_open_edge(road_graph, first, second)
+        if edge is None:
+            return float("inf")
+        total_time += float(edge["travel_time"])
     return total_time
 
 
@@ -98,7 +105,7 @@ def alternative_routes(road_graph, positions, start, destination, main_path, lim
 
     for first, second in zip(main_path, main_path[1:]):
         changed_graph = road_graph.copy()
-        changed_graph[first][second]["condition"] = "blocked"
+        set_edge_pair_condition(changed_graph, first, second, "blocked")
         candidate = plan_leg(changed_graph, positions, start, destination)
         key = tuple(candidate["path"])
 

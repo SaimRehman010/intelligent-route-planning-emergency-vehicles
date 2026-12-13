@@ -19,20 +19,26 @@ def set_road_condition(
     if congestion_multiplier < 1:
         raise ValueError("The congestion multiplier must be at least 1.")
 
-    road = road_graph[start][end]
-    normal_time = road["normal_travel_time"]
-    road["condition"] = condition
-
-    if condition == "normal":
-        road["traffic_multiplier"] = 1.0
-        road["travel_time"] = normal_time
-    elif condition == "congested":
-        road["traffic_multiplier"] = congestion_multiplier
-        road["travel_time"] = normal_time * congestion_multiplier
+    edge_data = road_graph.get_edge_data(start, end)
+    if road_graph.is_multigraph():
+        roads = list(edge_data.values())
     else:
-        road["traffic_multiplier"] = 1.0
-        # The edge remains in the map for display, but searches skip it.
-        road["travel_time"] = normal_time
+        roads = [edge_data]
+
+    for road in roads:
+        normal_time = float(road.get("normal_travel_time", road["travel_time"]))
+        road["condition"] = condition
+
+        if condition == "normal":
+            road["traffic_multiplier"] = 1.0
+            road["travel_time"] = normal_time
+        elif condition == "congested":
+            road["traffic_multiplier"] = congestion_multiplier
+            road["travel_time"] = normal_time * congestion_multiplier
+        else:
+            road["traffic_multiplier"] = 1.0
+            # The edge stays visible, but searches skip its direction.
+            road["travel_time"] = normal_time
 
 
 def show_current_route(road_graph, positions, emergency, hospitals, show_map=True):

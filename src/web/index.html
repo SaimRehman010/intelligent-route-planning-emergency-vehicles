@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c2238">
+  <title>Gulberg Emergency Dispatch</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span>✚</span></div>
+        <div><strong>RapidRoute</strong><small>GULBERG DISPATCH</small></div>
+      </div>
+      <nav class="primary-nav" aria-label="Main navigation">
+        <a class="nav-item active" href="#dashboard"><span>▦</span> Dispatch dashboard</a>
+        <a class="nav-item" href="#traffic-panel"><span>⌁</span> Traffic status</a>
+        <a class="nav-item" href="#analytics"><span>▥</span> Analytics</a>
+      </nav>
+
+      <section class="side-section dispatch-section" id="dispatch-controls">
+        <div class="section-heading"><span class="eyebrow">NEW RESPONSE</span><span class="live-pill">● READY</span></div>
+        <label class="field-label" for="start-node">Ambulance location</label>
+        <div class="location-field"><span class="location-dot ambulance-dot"></span><input id="start-node" type="text" readonly value="Loading map…"></div>
+        <button class="select-map-button" data-mode="ambulance">⌖ Pick ambulance location on map</button>
+
+        <label class="field-label" for="emergency-node">Emergency location</label>
+        <div class="location-field"><span class="location-dot emergency-dot"></span><input id="emergency-node" type="text" readonly value="Loading map…"></div>
+        <button class="select-map-button" data-mode="emergency">⌖ Pick emergency on map</button>
+
+        <label class="field-label" for="hospital-select">Hospital destination</label>
+        <select id="hospital-select"><option value="auto">Recommend fastest reachable</option></select>
+        <p class="field-hint">Capacity and current availability are not provided.</p>
+        <button id="dispatch-button" class="dispatch-button"><span>Dispatch ambulance</span><span aria-hidden="true">→</span></button>
+        <div id="form-message" class="form-message" role="status"></div>
+      </section>
+
+      <section class="side-section traffic-side" id="traffic-panel">
+        <span class="eyebrow">TRAFFIC INFORMATION</span>
+        <div class="traffic-state"><span class="status-dot status-muted"></span><div><strong>No live traffic feed</strong><small>Road conditions are unknown</small></div></div>
+        <div class="source-chip">OSM free-flow estimates</div>
+        <div class="traffic-note">Historical zone data and model estimates are shown separately. Neither is applied to individual roads.</div>
+      </section>
+
+      <section class="side-section hospital-side">
+        <span class="eyebrow">MAPPED HOSPITALS</span>
+        <div id="hospital-list" class="hospital-list"><span class="muted">Loading OpenStreetMap places…</span></div>
+      </section>
+
+      <div class="sidebar-footer"><span class="osm-dot"></span> OpenStreetMap road network<br><small>Gulberg · Lahore, Pakistan</small></div>
+    </aside>
+
+    <main class="main-content" id="dashboard">
+      <header class="topbar">
+        <div class="breadcrumb"><span>OPERATIONS</span><b>/</b><strong>Emergency dispatch</strong></div>
+        <div class="topbar-actions">
+          <div class="system-status"><span class="status-dot status-good"></span><span>Map system ready</span></div>
+          <div class="update-status"><small>TRAFFIC UPDATE</small><strong id="last-update">No live observation</strong></div>
+          <button id="refresh-button" class="icon-button" title="Refresh traffic status and recalculate current route" aria-label="Refresh">↻</button>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <section class="welcome-row">
+          <div><span class="eyebrow">EMERGENCY RESPONSE · GULBERG</span><h1>Dispatch overview</h1><p>Plan a fast response through the mapped Gulberg road network.</p></div>
+          <div class="map-status-card"><span class="status-dot status-good"></span><div><strong>OpenStreetMap network online</strong><small id="map-coverage">Loading coverage…</small></div></div>
+        </section>
+
+        <section class="stat-grid" aria-label="Map and traffic summary">
+          <article class="stat-card"><div class="stat-icon blue">⌘</div><div><small>INTERSECTIONS</small><strong id="stat-intersections">—</strong><span>Mapped driving network</span></div></article>
+          <article class="stat-card"><div class="stat-icon slate">⌁</div><div><small>ROAD SEGMENTS</small><strong id="stat-roads">—</strong><span>Physical OSM connections</span></div></article>
+          <article class="stat-card"><div class="stat-icon amber">◉</div><div><small>TRAFFIC OBSERVATIONS</small><strong id="stat-observations">0</strong><span>Road-level live data</span></div></article>
+          <article class="stat-card"><div class="stat-icon amber">⌁</div><div><small>CONGESTED ROADS</small><strong id="stat-congested">0 known</strong><span>No feed; other roads unknown</span></div></article>
+          <article class="stat-card"><div class="stat-icon slate">⊘</div><div><small>BLOCKED ROADS</small><strong id="stat-blocked">0 known</strong><span>Closure data unavailable</span></div></article>
+          <article class="stat-card"><div class="stat-icon green">✚</div><div><small>ACTIVE DISPATCH</small><strong id="stat-dispatches">0</strong><span id="dispatch-stat-label">No active route</span></div></article>
+        </section>
+
+        <section class="map-card" aria-label="Interactive Gulberg road map">
+          <div class="map-toolbar">
+            <div><strong>Gulberg response map</strong><span id="map-instruction">Select a location or review the default route</span></div>
+            <div class="map-toolbar-right"><span class="map-tag">DRIVE NETWORK</span><button id="fit-map-button" class="text-button">⌗ Fit map</button></div>
+          </div>
+          <div id="map" aria-label="Map of Gulberg Lahore"></div>
+          <div class="map-legend">
+            <span><i class="legend-line road-line"></i>Road (traffic unknown)</span>
+            <span><i class="legend-line route-line"></i>Recommended route</span>
+            <span><i class="legend-line alt-line"></i>Alternative route</span>
+            <span><i class="legend-marker ambulance-legend">A</i>Ambulance</span>
+            <span><i class="legend-marker emergency-legend">!</i>Emergency</span>
+            <span><i class="legend-marker hospital-legend">+</i>Hospital</span>
+          </div>
+        </section>
+
+        <section class="analytics-section" id="analytics">
+          <div class="analytics-heading"><div><span class="eyebrow">DECISION SUPPORT</span><h2>Traffic &amp; route analytics</h2></div><span class="historical-label">Historical data is not live traffic</span></div>
+          <div class="analytics-grid">
+            <article class="analytics-card"><div class="card-heading"><div><strong>Congestion by time slot</strong><small>Zone 9 · median historical multiplier</small></div><span class="mini-badge">HISTORICAL</span></div><div id="time-chart" class="chart-area"><span class="muted">Loading dataset analysis…</span></div></article>
+            <article class="analytics-card"><div class="card-heading"><div><strong>Weekday vs weekend</strong><small>Zone 9 · estimated trip time</small></div><span class="mini-badge">HISTORICAL</span></div><div id="day-chart" class="chart-area"></div></article>
+            <article class="analytics-card"><div class="card-heading"><div><strong>Congestion model check</strong><small>Held-out zone pairs · MAE / RMSE / R²</small></div><span class="mini-badge prediction-badge">MODEL</span></div><div id="model-chart" class="model-results"></div></article>
+            <article class="analytics-card"><div class="card-heading"><div><strong>Search algorithm comparison</strong><small>Same real OSM trip · median of 7 runs</small></div><span class="mini-badge">REAL GRAPH</span></div><div id="algorithm-chart" class="algorithm-results"></div></article>
+          </div>
+        </section>
+        <footer class="page-footer">Routing uses cached OSM roads and free-flow speed estimates. No current congestion, road closure, or hospital availability feed is connected.<span>© OpenStreetMap contributors · ODbL</span></footer>
+      </div>
+    </main>
+
+    <aside class="details-panel">
+      <div class="details-header"><div><span class="eyebrow">CURRENT RESPONSE</span><h2>Mission details</h2></div><span id="mission-status" class="mission-badge">STANDBY</span></div>
+      <section class="mission-summary">
+        <div class="summary-route"><div class="route-points"><span class="route-point start-point"></span><span class="route-connector"></span><span class="route-point end-point"></span></div><div class="route-labels"><div><small>AMBULANCE</small><strong id="summary-start">Choose a map location</strong></div><div><small>EMERGENCY</small><strong id="summary-emergency">Choose a map location</strong></div></div></div>
+        <div class="response-stats"><div><small>EST. RESPONSE</small><strong id="response-time">—<em> min</em></strong></div><div><small>ROUTE DISTANCE</small><strong id="response-distance">—<em> km</em></strong></div></div>
+        <div class="eta-row"><span>Estimated arrival</span><strong id="arrival-time">—</strong></div>
+        <div class="verified-note"><span>✓</span> Route cost verified with UCS</div>
+      </section>
+
+      <section class="detail-section hospital-recommendation">
+        <div class="detail-section-heading"><strong>Fastest reachable hospital</strong><span class="recommend-icon">✚</span></div>
+        <div id="recommended-hospital"><span class="muted">Dispatch a route to calculate hospital options.</span></div>
+      </section>
+
+      <section class="detail-section alternatives-section">
+        <div class="detail-section-heading"><strong>Alternative routes</strong><span id="alternative-count" class="count-badge">0</span></div>
+        <div id="alternative-list" class="alternative-list"><span class="muted">No route calculated.</span></div>
+      </section>
+
+      <section class="detail-section traffic-detail">
+        <div class="detail-section-heading"><strong>Traffic conditions</strong><span class="status-dot status-muted"></span></div>
+        <div class="traffic-unavailable"><span class="warning-icon">!</span><div><strong>Live data unavailable</strong><small>Displayed route times use OSM free-flow estimates.</small></div></div>
+        <div class="source-breakdown"><div><span>Historical zone data</span><b>Separate analysis</b></div><div><span>ML estimate</span><b>Historical model</b></div><div><span>Road observations</span><b>0 available</b></div></div>
+      </section>
+
+      <div id="toast" class="toast" role="alert"></div>
+    </aside>
+  </div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

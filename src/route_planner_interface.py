@@ -23,7 +23,7 @@ state = {
 }
 
 root = tk.Tk()
-root.title("Emergency Dispatch | Intelligent Route Planning")
+root.title("Synthetic City Research Dashboard | Intelligent Route Planning")
 root.geometry("1540x940")
 root.minsize(1280, 800)
 root.configure(background="#eef2f7")
@@ -51,8 +51,8 @@ root.columnconfigure(0, weight=1)
 root.rowconfigure(1, weight=1)
 header = ttk.Frame(root, padding=(22, 14, 22, 8))
 header.grid(row=0, column=0, sticky="ew")
-ttk.Label(header, text="Emergency Dispatch", style="Title.TLabel").pack(anchor="w")
-ttk.Label(header, text="A* selects the fastest simulated route; UCS verifies its travel-time cost.", style="Subtitle.TLabel").pack(anchor="w", pady=(2, 0))
+ttk.Label(header, text="Synthetic City Research Dashboard", style="Title.TLabel").pack(anchor="w")
+ttk.Label(header, text="This preserved dashboard uses the original generated map. Run src/main.py for the real OpenStreetMap Gulberg route demo.", style="Subtitle.TLabel").pack(anchor="w", pady=(2, 0))
 
 tabs = ttk.Notebook(root)
 tabs.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 16))

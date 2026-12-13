@@ -1,69 +1,90 @@
-"""Command-line demonstration of automatic emergency dispatch planning."""
+"""Run a real Gulberg dispatch-route demonstration from Liberty Market."""
 
-from city_map import create_city_map
-from route_planning import plan_emergency_route
-from visualize_map import draw_city
+import argparse
+
+from astar import a_star_search, heuristic_is_admissible
+from data.road_network import graph_summary, load_road_network
+from data.visualize_road_network import draw_road_network
+from graph_utils import graph_positions
+from route_planning import route_distance
+from ucs import uniform_cost_search
 
 
 def main():
-    road_graph, positions, ambulance_start, emergency, hospitals = create_city_map()
-    plan = plan_emergency_route(
-        road_graph, positions, ambulance_start, emergency, hospitals
+    """Load the cached OSM network, compare A* with UCS, and draw the route."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--start-node", type=int,
+        help="OpenStreetMap node ID (default: nearest node to Liberty Market)",
+    )
+    parser.add_argument(
+        "--destination-node", type=int,
+        help="OpenStreetMap node ID (default: nearest node to Kalma Chowk)",
+    )
+    parser.add_argument(
+        "--no-map", action="store_true", help="Print route data without opening a plot."
+    )
+    arguments = parser.parse_args()
+
+    graph = load_road_network()
+    positions = graph_positions(graph)
+    summary = graph_summary(graph)
+    start = arguments.start_node or int(graph.graph["demo_start_node"])
+    destination = arguments.destination_node or int(graph.graph["demo_destination_node"])
+    if start not in graph or destination not in graph:
+        parser.error("Start or destination node is not in the cached OSM network.")
+
+    route, _, expanded_nodes, astar_cost = a_star_search(
+        graph, positions, start, [destination]
+    )
+    ucs_route, _, ucs_expanded, ucs_cost = uniform_cost_search(
+        graph, start, [destination]
     )
 
-    print("Intelligent Emergency Route Planning")
-    print(f"Ambulance location: intersection {ambulance_start}")
-    print(f"Emergency location: intersection {emergency}")
-    print("Traffic source: simulated; no live feed or city-matched traffic data.\n")
+    print("Real Gulberg emergency route demonstration")
+    print(f"Map source: OpenStreetMap driving roads; OSMnx cache: local GraphML")
+    print(f"Coverage center: {summary['location']}")
+    print(f"Requested radius: {summary['radius_m']:.0f} m")
+    print(
+        "Latitude range: "
+        f"{summary['latitude_bounds'][0]:.6f} to {summary['latitude_bounds'][1]:.6f}"
+    )
+    print(
+        "Longitude range: "
+        f"{summary['longitude_bounds'][0]:.6f} to {summary['longitude_bounds'][1]:.6f}"
+    )
+    print(f"OSM nodes: {summary['node_count']}; intersections (street_count >= 3): {summary['intersection_count']}")
+    print(
+        f"Directed road edges: {summary['directed_edge_count']}; "
+        f"physical connections: {summary['physical_road_connection_count']}"
+    )
+    print(
+        f"Edges with OSM speed limits: {summary['known_speed_limit_edges']}; "
+        f"edges with OSMnx estimated speeds: {summary['estimated_speed_edges']}"
+    )
+    print(
+        f"Physical connections with any tagged speed: "
+        f"{summary['known_speed_limit_connections']}; "
+        f"without tagged speed: {summary['estimated_speed_connections']}"
+    )
+    print(f"Ambulance start: {graph.graph.get('demo_start_place')} (node {start})")
+    print(f"Emergency demo destination: {graph.graph.get('demo_destination_place')} (node {destination})")
+    print("Traffic: no live traffic feed; route uses free-flow estimates from OSM speeds.")
 
-    if not plan["success"]:
-        print(f"Dispatch warning: {plan['message']}")
+    if not route:
+        print("No directed driving route is available between these nodes.")
         return
 
-    response = plan["response_leg"]
-    print(f"Recommended response route ({response['algorithm']}): {response['path']}")
-    print(f"Estimated response time: {response['travel_time']:g} minutes")
-    print(f"Route distance: {response['distance_km']:.2f} km")
-    print(f"UCS verification: {'passed' if response['verified'] else 'failed'}")
+    print(f"A* heuristic admissible: {heuristic_is_admissible(graph, positions)}")
+    print(f"A* route: {route}")
+    print(f"A* estimated free-flow travel time: {astar_cost:.2f} minutes")
+    print(f"A* road distance: {route_distance(graph, route):.2f} km")
+    print(f"A* expanded nodes: {expanded_nodes}")
+    print(f"UCS route cost: {ucs_cost:.2f} minutes; expanded nodes: {ucs_expanded}")
+    print(f"A* and UCS costs match: {astar_cost == ucs_cost}")
 
-    hospital_leg = plan["hospital_leg"]
-    if hospital_leg:
-        print(
-            f"Fastest reachable hospital: intersection "
-            f"{plan['recommended_hospital']}"
-        )
-        print(f"Hospital route from emergency: {hospital_leg['path']}")
-        print(
-            f"Hospital travel time: {hospital_leg['travel_time']:g} minutes; "
-            f"distance: {hospital_leg['distance_km']:.2f} km"
-        )
-        print(
-            f"Estimated full mission: {plan['mission_time']:g} minutes, "
-            f"{plan['mission_distance_km']:.2f} km"
-        )
-        print("Hospital capacity and availability are not provided by this map.")
-        full_route = response["path"] + hospital_leg["path"][1:]
-    else:
-        print("No hospital is reachable; capacity is not modeled.")
-        full_route = response["path"]
-
-    if plan["alternatives"]:
-        alternate = plan["alternatives"][0]
-        print(
-            f"Alternative response route: {alternate['path']} "
-            f"({alternate['travel_time']:g} min)"
-        )
-
-    draw_city(
-        road_graph,
-        positions,
-        full_route,
-        ambulance_start,
-        emergency,
-        hospitals,
-        recommended_hospital=plan["recommended_hospital"],
-        alternative_routes=[item["path"] for item in plan["alternatives"]],
-    )
+    if not arguments.no_map:
+        draw_road_network(graph, route, start, destination)
 
 
 if __name__ == "__main__":

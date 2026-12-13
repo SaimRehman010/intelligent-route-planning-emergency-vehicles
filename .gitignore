@@ -5,6 +5,10 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.cache/
+/cache/
+/tmp/
+/backups/
 venv/
 env/
 ENV/
@@ -26,6 +30,7 @@ dist/
 models/
 *.joblib
 *.pkl
+/output/historical_traffic/
 
 # Secrets and local environment files
 .env
