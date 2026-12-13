@@ -1,516 +1,373 @@
+"""Tkinter dashboard for automatic emergency dispatch and route research."""
+
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from matplotlib.figure import Figure
 import networkx as nx
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
-from algorithm_comparison import build_comparison_table
-from astar import a_star_search
-from bfs import breadth_first_search
+from algorithm_comparison import demonstrate_bfs, evaluate_scenarios
 from city_map import create_city_map
 from road_conditions import set_road_condition
-from ucs import uniform_cost_search
+from route_planning import fastest_reachable_hospital, plan_emergency_route, route_distance
 
 
 road_graph, positions, default_start, default_emergency, hospitals = create_city_map()
-all_intersections = list(road_graph.nodes)
-road_choices = [f"{start}-{end}" for start, end in road_graph.edges]
-
+intersections = list(road_graph.nodes)
+road_choices = [f"{first}-{second}" for first, second in road_graph.edges]
 state = {
-    "position": default_start,
-    "route": [],
-    "remaining_time": 0,
-    "running": False,
-    "phase": "emergency",
+    "position": default_start, "route": [], "plan": None,
+    "running": False, "stage": "preview", "remaining_time": 0,
+    "selected_hospital": None,
 }
 
 root = tk.Tk()
-root.title("Intelligent Emergency Route Planner")
-root.geometry("1450x900")
-root.minsize(1200, 760)
-root.columnconfigure(1, weight=1)
+root.title("Emergency Dispatch | Intelligent Route Planning")
+root.geometry("1540x940")
+root.minsize(1280, 800)
+root.configure(background="#eef2f7")
+style = ttk.Style(root)
+try:
+    style.theme_use("clam")
+except tk.TclError:
+    pass
+style.configure("TFrame", background="#eef2f7")
+style.configure("Panel.TFrame", background="#ffffff")
+style.configure("TLabel", background="#eef2f7", foreground="#233247", font=("Segoe UI", 10))
+style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"), foreground="#142338")
+style.configure("Subtitle.TLabel", font=("Segoe UI", 10), foreground="#5b6b80")
+style.configure("Card.TFrame", background="#ffffff", relief="solid", borderwidth=1)
+style.configure("CardTitle.TLabel", background="#ffffff", foreground="#637188", font=("Segoe UI", 9, "bold"))
+style.configure("CardValue.TLabel", background="#ffffff", foreground="#142338", font=("Segoe UI", 15, "bold"))
+style.configure("Section.TLabelframe", background="#ffffff", bordercolor="#d8e0ea")
+style.configure("Section.TLabelframe.Label", background="#ffffff", foreground="#233247", font=("Segoe UI", 10, "bold"))
+style.configure("Section.TLabel", background="#ffffff", foreground="#233247", font=("Segoe UI", 10))
+style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(10, 8))
+style.configure("TNotebook", background="#eef2f7", borderwidth=0)
+style.configure("TNotebook.Tab", padding=(18, 10), font=("Segoe UI", 10, "bold"))
+
+root.columnconfigure(0, weight=1)
 root.rowconfigure(1, weight=1)
+header = ttk.Frame(root, padding=(22, 14, 22, 8))
+header.grid(row=0, column=0, sticky="ew")
+ttk.Label(header, text="Emergency Dispatch", style="Title.TLabel").pack(anchor="w")
+ttk.Label(header, text="A* selects the fastest simulated route; UCS verifies its travel-time cost.", style="Subtitle.TLabel").pack(anchor="w", pady=(2, 0))
 
-title = ttk.Label(
-    root,
-    text="Intelligent Route Planning for Emergency Vehicles",
-    font=("Segoe UI", 16, "bold"),
-)
-title.grid(row=0, column=0, columnspan=2, padx=12, pady=10, sticky="w")
+tabs = ttk.Notebook(root)
+tabs.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 16))
+dispatch_tab = ttk.Frame(tabs, padding=14)
+research_tab = ttk.Frame(tabs, padding=14)
+tabs.add(dispatch_tab, text="Live dispatch")
+tabs.add(research_tab, text="Algorithm and data lab")
 
-controls = ttk.Frame(root, padding=10)
-controls.grid(row=1, column=0, sticky="nsew")
-view = ttk.Frame(root, padding=(5, 8, 12, 8))
-view.grid(row=1, column=1, sticky="nsew")
-view.columnconfigure(0, weight=1)
-view.rowconfigure(0, weight=4)
-view.rowconfigure(1, weight=1)
+dispatch_tab.columnconfigure(1, weight=1)
+dispatch_tab.rowconfigure(0, weight=1)
+sidebar = ttk.Frame(dispatch_tab, style="Panel.TFrame", padding=14, width=315)
+sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
+sidebar.grid_propagate(False)
+map_panel = ttk.Frame(dispatch_tab, style="Panel.TFrame", padding=12)
+map_panel.grid(row=0, column=1, sticky="nsew")
+map_panel.columnconfigure(0, weight=1)
+map_panel.rowconfigure(1, weight=1)
 
 start_var = tk.StringVar(value=str(default_start))
 emergency_var = tk.StringVar(value=str(default_emergency))
-hospital_var = tk.StringVar(value=str(hospitals[-1]))
-algorithm_var = tk.StringVar(value="A* Search")
 road_var = tk.StringVar(value=road_choices[0])
 condition_var = tk.StringVar(value="normal")
-route_info_var = tk.StringVar(value="Choose locations and an algorithm.")
-road_info_var = tk.StringVar(value="Roads are normal until you change them.")
+status_var = tk.StringVar(value="Ready. Review the recommended route.")
+eta_var = tk.StringVar(value="—")
+distance_var = tk.StringVar(value="—")
+hospital_var = tk.StringVar(value="—")
+route_summary_var = tk.StringVar(value="No route calculated yet.")
+traffic_summary_var = tk.StringVar(value="Traffic is simulated. Congestion increases road time by 1.5×.")
 
-locations_box = ttk.LabelFrame(controls, text="Mission", padding=8)
-locations_box.pack(fill="x", pady=(0, 8))
+mission_box = ttk.LabelFrame(sidebar, text="Incident details", style="Section.TLabelframe", padding=11)
+mission_box.pack(fill="x", pady=(0, 10))
+ttk.Label(mission_box, text="Ambulance location", style="Section.TLabel").pack(anchor="w")
+start_box = ttk.Combobox(mission_box, textvariable=start_var, values=intersections, state="readonly")
+start_box.pack(fill="x", pady=(3, 9))
+ttk.Label(mission_box, text="Emergency location", style="Section.TLabel").pack(anchor="w")
+emergency_box = ttk.Combobox(mission_box, textvariable=emergency_var, values=intersections, state="readonly")
+emergency_box.pack(fill="x", pady=(3, 8))
+dispatch_button = ttk.Button(mission_box, text="Dispatch ambulance")
+dispatch_button.pack(fill="x", pady=(4, 0))
 
-ttk.Label(locations_box, text="Ambulance starting location").pack(anchor="w")
-start_box = ttk.Combobox(
-    locations_box, textvariable=start_var, values=all_intersections,
-    state="readonly", width=20
-)
-start_box.pack(fill="x", pady=(2, 6))
-
-ttk.Label(locations_box, text="Emergency destination").pack(anchor="w")
-emergency_box = ttk.Combobox(
-    locations_box, textvariable=emergency_var, values=all_intersections,
-    state="readonly", width=20
-)
-emergency_box.pack(fill="x", pady=(2, 6))
-
-ttk.Label(locations_box, text="Hospital").pack(anchor="w")
-hospital_box = ttk.Combobox(
-    locations_box, textvariable=hospital_var, values=hospitals,
-    state="readonly", width=20
-)
-hospital_box.pack(fill="x", pady=(2, 6))
-
-ttk.Label(locations_box, text="Search algorithm").pack(anchor="w")
-algorithm_box = ttk.Combobox(
-    locations_box,
-    textvariable=algorithm_var,
-    values=["BFS", "UCS / Dijkstra", "A* Search"],
-    state="readonly",
-    width=20,
-)
-algorithm_box.pack(fill="x", pady=(2, 8))
-
-start_button = ttk.Button(controls, text="Start simulation")
-start_button.pack(fill="x", pady=(0, 8))
-
-traffic_box = ttk.LabelFrame(controls, text="Traffic and roadblocks", padding=8)
-traffic_box.pack(fill="x", pady=(0, 8))
-
-ttk.Label(traffic_box, text="Road (intersection pair)").pack(anchor="w")
-road_box = ttk.Combobox(
-    traffic_box, textvariable=road_var, values=road_choices,
-    state="readonly", width=20
-)
-road_box.pack(fill="x", pady=(2, 6))
-
-ttk.Label(traffic_box, text="Condition").pack(anchor="w")
-condition_box = ttk.Combobox(
-    traffic_box,
-    textvariable=condition_var,
-    values=["normal", "congested", "blocked"],
-    state="readonly",
-    width=20,
-)
-condition_box.pack(fill="x", pady=(2, 8))
-
-road_button = ttk.Button(traffic_box, text="Apply road condition")
+traffic_box = ttk.LabelFrame(sidebar, text="Road condition controls", style="Section.TLabelframe", padding=11)
+traffic_box.pack(fill="x", pady=(0, 10))
+ttk.Label(traffic_box, text="Road", style="Section.TLabel").pack(anchor="w")
+road_box = ttk.Combobox(traffic_box, textvariable=road_var, values=road_choices, state="readonly")
+road_box.pack(fill="x", pady=(3, 8))
+ttk.Label(traffic_box, text="Simulated condition", style="Section.TLabel").pack(anchor="w")
+condition_box = ttk.Combobox(traffic_box, textvariable=condition_var, values=["normal", "congested", "blocked"], state="readonly")
+condition_box.pack(fill="x", pady=(3, 8))
+road_button = ttk.Button(traffic_box, text="Apply and recalculate")
 road_button.pack(fill="x")
-ttk.Label(
-    traffic_box,
-    text="Congestion doubles travel time. Blocked roads are closed.",
-    wraplength=280,
-).pack(anchor="w", pady=(6, 0))
+ttk.Label(traffic_box, text="Road conditions are simulated; there is no live traffic feed.", style="Section.TLabel", wraplength=260, justify="left").pack(anchor="w", pady=(8, 0))
 
-status_box = ttk.LabelFrame(controls, text="Current route", padding=8)
+status_box = ttk.LabelFrame(sidebar, text="Dispatch status", style="Section.TLabelframe", padding=11)
 status_box.pack(fill="both", expand=True)
-route_info = ttk.Label(
-    status_box, textvariable=route_info_var, wraplength=290, justify="left"
-)
-route_info.pack(anchor="w", fill="x")
-ttk.Label(
-    status_box,
-    textvariable=road_info_var,
-    wraplength=290,
-    justify="left",
-).pack(anchor="w", fill="x", pady=(10, 0))
+ttk.Label(status_box, textvariable=status_var, style="Section.TLabel", wraplength=270, justify="left").pack(anchor="w", fill="x")
+ttk.Separator(status_box).pack(fill="x", pady=10)
+ttk.Label(status_box, textvariable=route_summary_var, style="Section.TLabel", wraplength=270, justify="left").pack(anchor="w", fill="x")
+ttk.Separator(status_box).pack(fill="x", pady=10)
+ttk.Label(status_box, textvariable=traffic_summary_var, style="Section.TLabel", wraplength=270, justify="left").pack(anchor="w", fill="x")
 
-figure = Figure(figsize=(10, 6))
+cards = ttk.Frame(map_panel, style="Panel.TFrame")
+cards.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+for column in range(3):
+    cards.columnconfigure(column, weight=1, uniform="card")
+
+
+def make_card(parent, column, title, variable):
+    """Create one compact route summary card."""
+    card = ttk.Frame(parent, style="Card.TFrame", padding=(13, 8))
+    card.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 6, 0))
+    ttk.Label(card, text=title.upper(), style="CardTitle.TLabel").pack(anchor="w")
+    ttk.Label(card, textvariable=variable, style="CardValue.TLabel").pack(anchor="w", pady=(3, 0))
+
+
+make_card(cards, 0, "Response ETA", eta_var)
+make_card(cards, 1, "Response distance", distance_var)
+make_card(cards, 2, "Fastest reachable hospital", hospital_var)
+figure = Figure(figsize=(11, 7), dpi=100, facecolor="#ffffff")
 axis = figure.add_subplot(111)
-map_canvas = FigureCanvasTkAgg(figure, master=view)
-map_canvas.get_tk_widget().grid(row=0, column=0, sticky="nsew")
-
-comparison_box = ttk.LabelFrame(
-    view, text="Algorithm performance for the selected mission", padding=5
-)
-comparison_box.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
-comparison_box.columnconfigure(0, weight=1)
-comparison_table = ttk.Treeview(
-    comparison_box,
-    columns=("algorithm", "path", "cost", "expanded", "time"),
-    show="headings",
-    height=4,
-)
-comparison_table.heading("algorithm", text="Algorithm")
-comparison_table.heading("path", text="Path")
-comparison_table.heading("cost", text="Cost (min)")
-comparison_table.heading("expanded", text="Expanded")
-comparison_table.heading("time", text="Time (ms)")
-comparison_table.column("algorithm", width=120, anchor="w")
-comparison_table.column("path", width=360, anchor="w")
-comparison_table.column("cost", width=85, anchor="center")
-comparison_table.column("expanded", width=85, anchor="center")
-comparison_table.column("time", width=85, anchor="center")
-comparison_table.grid(row=0, column=0, sticky="nsew")
+map_canvas = FigureCanvasTkAgg(figure, master=map_panel)
+map_canvas.get_tk_widget().grid(row=1, column=0, sticky="nsew")
 
 
-def selected_values():
-    """Read the selected locations and algorithm from the controls."""
-    return (
-        int(start_var.get()),
-        int(emergency_var.get()),
-        int(hospital_var.get()),
-        algorithm_var.get(),
-    )
+def selected_locations():
+    """Read the selected ambulance and emergency intersections."""
+    return int(start_var.get()), int(emergency_var.get())
 
 
-def route_for_leg(algorithm, start, goal):
-    """Run the selected search algorithm for one part of the trip."""
-    if start == goal:
-        return [start], 0
-
-    goals = [goal]
-    if algorithm == "BFS":
-        route, _, expanded = breadth_first_search(road_graph, start, goals)
-    elif algorithm == "UCS / Dijkstra":
-        route, _, expanded, _ = uniform_cost_search(
-            road_graph, start, goals
-        )
-    else:
-        route, _, expanded, _ = a_star_search(
-            road_graph, positions, start, goals
-        )
-    return route, expanded
-
-
-def route_cost(route):
-    """Calculate the total travel time for a route."""
-    total_time = 0
-    for index in range(len(route) - 1):
-        total_time += road_graph[route[index]][route[index + 1]]["travel_time"]
-    return total_time
-
-
-def plan_mission(algorithm, start, emergency, hospital):
-    """Plan from the start to the emergency, then onward to the hospital."""
-    first_leg, first_expanded = route_for_leg(algorithm, start, emergency)
-    if not first_leg:
-        return [], None, first_expanded
-
-    second_leg, second_expanded = route_for_leg(
-        algorithm, emergency, hospital
-    )
-    if not second_leg:
-        return [], None, first_expanded + second_expanded
-
-    full_route = first_leg + second_leg[1:]
-    return (
-        full_route,
-        route_cost(full_route),
-        first_expanded + second_expanded,
-    )
+def set_mission_controls_enabled(enabled):
+    """Lock location choices while the ambulance is moving."""
+    value = "readonly" if enabled else "disabled"
+    start_box.configure(state=value)
+    emergency_box.configure(state=value)
 
 
 def draw_map():
-    """Draw the city, current route, selected locations, and ambulance."""
+    """Draw the traffic-colored city, recommended route, and key markers."""
     axis.clear()
+    _, emergency = selected_locations()
+    plan = state["plan"] or {}
     route = state["route"]
 
     if len(route) > 1:
-        route_edges = list(zip(route, route[1:]))
-        nx.draw_networkx_edges(
-            road_graph, positions, edgelist=route_edges,
-            edge_color="black", width=7, ax=axis
-        )
+        nx.draw_networkx_edges(road_graph, positions, edgelist=list(zip(route, route[1:])), edge_color="#1c2838", width=8, ax=axis)
 
-    road_colors = {"normal": "green", "congested": "orange", "blocked": "red"}
+    road_colors = {"normal": "#31936a", "congested": "#e99a35", "blocked": "#d94a4a"}
     for condition, color in road_colors.items():
-        edges = [
-            (start, end)
-            for start, end, details in road_graph.edges(data=True)
-            if details.get("condition", "normal") == condition
-        ]
+        edges = [(first, second) for first, second, data in road_graph.edges(data=True) if data.get("condition", "normal") == condition]
         if edges:
-            nx.draw_networkx_edges(
-                road_graph, positions, edgelist=edges,
-                edge_color=color, width=4, ax=axis
-            )
+            nx.draw_networkx_edges(road_graph, positions, edgelist=edges, edge_color=color, width=4, ax=axis)
         axis.plot([], [], color=color, linewidth=4, label=f"{condition.title()} road")
 
-    start, emergency, hospital, _ = selected_values()
-    normal_nodes = [
-        node for node in road_graph.nodes
-        if node not in hospitals and node != emergency
-    ]
-    nx.draw_networkx_nodes(
-        road_graph, positions, nodelist=normal_nodes,
-        node_color="skyblue", node_size=500, label="Intersection", ax=axis
-    )
-    nx.draw_networkx_nodes(
-        road_graph, positions, nodelist=hospitals,
-        node_color="green", node_shape="s", node_size=750,
-        label="Hospital", ax=axis
-    )
-    nx.draw_networkx_nodes(
-        road_graph, positions, nodelist=[emergency],
-        node_color="red", node_shape="*", node_size=1050,
-        label="Emergency destination", ax=axis
-    )
-    nx.draw_networkx_nodes(
-        road_graph, positions, nodelist=[hospital],
-        node_color="none", edgecolors="gold", node_shape="s",
-        node_size=1100, linewidths=3, label="Selected hospital", ax=axis
-    )
-    ambulance_marker = nx.draw_networkx_nodes(
-        road_graph, positions, nodelist=[state["position"]],
-        node_color="blue", node_shape="D", node_size=1250,
-        edgecolors="white", linewidths=2.5,
-        label="Ambulance", ax=axis
-    )
-    ambulance_marker.set_zorder(6)
-    nx.draw_networkx_labels(road_graph, positions, font_size=9, ax=axis)
+    alternatives = [row["path"] for row in plan.get("alternatives", [])[:1]]
+    for path in alternatives:
+        if len(path) > 1:
+            nx.draw_networkx_edges(road_graph, positions, edgelist=list(zip(path, path[1:])), edge_color="#77859a", width=2.5, style="dashed", ax=axis)
+    if alternatives:
+        axis.plot([], [], color="#77859a", linewidth=2.5, linestyle="dashed", label="Alternative response route")
+
+    hospital_leg = plan.get("hospital_leg")
+    if hospital_leg and state["stage"] != "hospital":
+        path = hospital_leg["path"]
+        if len(path) > 1:
+            nx.draw_networkx_edges(road_graph, positions, edgelist=list(zip(path, path[1:])), edge_color="#9aa5b4", width=2, style="dotted", ax=axis)
+            axis.plot([], [], color="#9aa5b4", linewidth=2, linestyle="dotted", label="Hospital leg")
 
     labels = {}
-    for first, second, details in road_graph.edges(data=True):
-        if details.get("condition", "normal") == "blocked":
-            labels[(first, second)] = "BLOCKED"
-        else:
-            labels[(first, second)] = f"{details['travel_time']} min"
-    nx.draw_networkx_edge_labels(
-        road_graph, positions, edge_labels=labels, font_size=7, ax=axis
-    )
+    for first, second, data in road_graph.edges(data=True):
+        labels[(first, second)] = "CLOSED" if data.get("condition") == "blocked" else f"{data['travel_time']:g} min"
+    nx.draw_networkx_edge_labels(road_graph, positions, edge_labels=labels, font_size=7, rotate=False, ax=axis)
 
-    if len(route) > 1:
-        axis.plot([], [], color="black", linewidth=7, label="Current route outline")
-    axis.set_title(
-        f"Position: {state['position']} | Emergency: {emergency} | "
-        f"Hospital: {hospital} | ETA: {state['remaining_time']} min"
-    )
-    # Keep the legend beside the map and reserve room for it in the figure.
-    axis.legend(
-        loc="center left", bbox_to_anchor=(1.02, 0.5),
-        borderaxespad=0, fontsize=8
-    )
+    normal_nodes = [node for node in road_graph.nodes if node not in hospitals and node != emergency]
+    nx.draw_networkx_nodes(road_graph, positions, nodelist=normal_nodes, node_color="#dce8f4", edgecolors="#718096", node_size=520, label="Intersection", ax=axis)
+    nx.draw_networkx_nodes(road_graph, positions, nodelist=hospitals, node_color="#46a878", node_shape="s", edgecolors="white", linewidths=1.5, node_size=760, label="Hospital", ax=axis)
+    nx.draw_networkx_nodes(road_graph, positions, nodelist=[emergency], node_color="#dc4d58", node_shape="*", edgecolors="white", linewidths=1.5, node_size=1250, label="Emergency", ax=axis)
+    selected_hospital = plan.get("recommended_hospital")
+    if selected_hospital is not None:
+        nx.draw_networkx_nodes(road_graph, positions, nodelist=[selected_hospital], node_color="none", node_shape="s", edgecolors="#f2b544", linewidths=3, node_size=1050, label="Fastest reachable hospital", ax=axis)
+    nx.draw_networkx_labels(road_graph, positions, font_size=9, ax=axis)
+    ambulance = nx.draw_networkx_nodes(road_graph, positions, nodelist=[state["position"]], node_color="#2475d0", node_shape="D", edgecolors="white", linewidths=2.5, node_size=1050, label="Ambulance", ax=axis)
+    ambulance.set_zorder(6)
+
+    axis.set_title(f"Ambulance {state['position']}  |  Emergency {emergency}  |  Stage: {state['stage'].title()}  |  Traffic: simulated", color="#233247", pad=14)
+    axis.legend(loc="center left", bbox_to_anchor=(1.02, 0.5), fontsize=8, borderaxespad=0)
     axis.axis("off")
-    figure.subplots_adjust(left=0.03, right=0.77, top=0.92, bottom=0.05)
+    figure.subplots_adjust(left=0.03, right=0.78, top=0.92, bottom=0.04)
     map_canvas.draw_idle()
 
 
-def update_route_text():
-    """Show the active route and estimated travel time in the control panel."""
-    route = state["route"]
-    if route:
-        route_text = " -> ".join(str(node) for node in route)
-        route_info_var.set(
-            f"Current position: {state['position']}\n"
-            f"Route: {route_text}\n"
-            f"Estimated travel time: {state['remaining_time']} minutes"
-        )
+def update_summary():
+    """Update ETA, distance, hospital, and route information."""
+    plan = state["plan"]
+    if not plan or not plan.get("success"):
+        eta_var.set("Unavailable")
+        distance_var.set("Unavailable")
+        hospital_var.set("None reachable")
+        route_summary_var.set(plan.get("message", "No route calculated.") if plan else "No route calculated yet.")
+        return
+
+    response = plan["response_leg"]
+    if state["stage"] == "hospital":
+        eta_var.set(f"{state['remaining_time']:g} min to hospital")
+        distance_var.set(f"{route_distance(road_graph, state['route']):.2f} km")
+        route_summary_var.set(f"Hospital leg: {' -> '.join(map(str, state['route']))}\nCapacity/availability: unknown")
     else:
-        route_info_var.set(
-            f"Current position: {state['position']}\nNo route is available."
-        )
+        eta = state["remaining_time"] if state["running"] else response["travel_time"]
+        eta_var.set(f"{eta:g} min")
+        distance_var.set(f"{response['distance_km']:.2f} km")
+        text = f"Response route: {' -> '.join(map(str, state['route'])) or 'No route'}"
+        if plan["alternatives"]:
+            alt = plan["alternatives"][0]
+            text += f"\nAlternative: {alt['path_label']} ({alt['travel_time']:g} min)"
+        text += f"\nA* route verified by UCS: {'yes' if response['verified'] else 'no'}"
+        route_summary_var.set(text)
 
-
-def update_comparison():
-    """Refresh the Pandas comparison table for the selected mission."""
-    start, emergency, hospital, _ = selected_values()
-    table = build_comparison_table(
-        road_graph, positions, start, emergency, hospital
-    )
-
-    for row_id in comparison_table.get_children():
-        comparison_table.delete(row_id)
-
-    for _, row in table.iterrows():
-        comparison_table.insert(
-            "",
-            "end",
-            values=(
-                row["Algorithm name"],
-                row["Path found"],
-                row["Total travel cost (min)"],
-                row["Nodes expanded"],
-                row["Execution time (ms)"],
-            ),
-        )
+    hospital_leg = plan.get("hospital_leg")
+    hospital_var.set(f"{plan['recommended_hospital']} · {hospital_leg['travel_time']:g} min" if hospital_leg else "None reachable")
 
 
 def update_preview():
-    """Plan a preview route when the user changes a selection."""
+    """Plan and display the recommended route before dispatch starts."""
     if state["running"]:
         return
-
-    start, emergency, hospital, algorithm = selected_values()
-    state["position"] = start
-    route, total_time, _ = plan_mission(
-        algorithm, start, emergency, hospital
-    )
-    state["route"] = route
-    state["remaining_time"] = total_time if total_time is not None else 0
-    update_route_text()
+    start, emergency = selected_locations()
+    plan = plan_emergency_route(road_graph, positions, start, emergency, hospitals)
+    state.update(position=start, stage="preview", plan=plan, route=plan["response_leg"]["path"], selected_hospital=plan["recommended_hospital"])
+    state["remaining_time"] = plan["response_leg"]["travel_time"] or 0
+    status_var.set(plan["message"] if not plan["success"] else "Fastest reachable hospital recommended; capacity and availability are unknown.")
+    update_summary()
     draw_map()
-    update_comparison()
+
+
+def stop_dispatch():
+    """Stop ambulance movement and unlock the incident locations."""
+    state["running"] = False
+    dispatch_button.configure(text="Dispatch ambulance")
+    set_mission_controls_enabled(True)
 
 
 def recalculate_active_route():
-    """Replan from the ambulance's current position after a road change."""
-    start, emergency, hospital, algorithm = selected_values()
-    current = state["position"]
-
-    if state["phase"] == "emergency" and current != emergency:
-        first_leg, _ = route_for_leg(algorithm, current, emergency)
-        if not first_leg:
+    """Replan from the current position whenever a road condition changes."""
+    _, emergency = selected_locations()
+    if state["stage"] == "incident":
+        plan = plan_emergency_route(road_graph, positions, state["position"], emergency, hospitals)
+        if not plan["success"]:
+            state["plan"] = plan
             state["route"] = []
             state["remaining_time"] = 0
-            update_route_text()
+            update_summary()
             draw_map()
-            stop_simulation()
-            messagebox.showwarning("No route", "No route to the emergency is available.")
+            stop_dispatch()
+            messagebox.showwarning("No route", plan["message"])
             return False
-
-        second_leg, _ = route_for_leg(algorithm, emergency, hospital)
-        if not second_leg:
-            state["route"] = []
-            state["remaining_time"] = 0
-            update_route_text()
-            draw_map()
-            stop_simulation()
-            messagebox.showwarning("No route", "No route from the emergency to the hospital is available.")
-            return False
-
-        state["route"] = first_leg + second_leg[1:]
+        state["plan"] = plan
+        state["route"] = plan["response_leg"]["path"]
+        state["remaining_time"] = plan["response_leg"]["travel_time"]
+        state["selected_hospital"] = plan["recommended_hospital"]
     else:
-        state["phase"] = "hospital"
-        route, _ = route_for_leg(algorithm, current, hospital)
-        state["route"] = route
-
-    if not state["route"]:
-        state["remaining_time"] = 0
-        update_route_text()
-        draw_map()
-        stop_simulation()
-        messagebox.showwarning("No route", "No route to the selected destination is available.")
-        return False
-
-    state["remaining_time"] = route_cost(state["route"])
-    update_route_text()
+        options = fastest_reachable_hospital(road_graph, positions, state["position"], hospitals)
+        if not options:
+            state["route"] = []
+            state["remaining_time"] = 0
+            stop_dispatch()
+            status_var.set("No reachable hospital remains under current road conditions.")
+            update_summary()
+            draw_map()
+            messagebox.showwarning("No reachable hospital", status_var.get())
+            return False
+        best = options[0]
+        state["selected_hospital"] = best["hospital"]
+        state["route"] = best["path"]
+        state["remaining_time"] = best["travel_time"]
+        state["plan"]["recommended_hospital"] = best["hospital"]
+        state["plan"]["hospital_leg"] = best
+    status_var.set("Road condition changed; route recalculated from the ambulance's current location.")
+    update_summary()
     draw_map()
     return True
 
 
-def set_controls_running(is_running):
-    """Lock trip selections while moving but keep traffic controls available."""
-    new_state = "disabled" if is_running else "readonly"
-    for box in (start_box, emergency_box, hospital_box, algorithm_box):
-        box.configure(state=new_state)
-
-
-def stop_simulation():
-    """Stop movement and restore the start button."""
-    state["running"] = False
-    start_button.configure(text="Start simulation")
-    set_controls_running(False)
-
-
 def move_one_step():
-    """Move the ambulance one road, then schedule the next step."""
+    """Move one road, then advance to the hospital leg or replan if needed."""
     if not state["running"]:
         return
-
-    start, emergency, hospital, _ = selected_values()
-    current = state["position"]
-
-    if state["phase"] == "emergency" and current == emergency:
-        state["phase"] = "hospital"
+    _, emergency = selected_locations()
+    if state["stage"] == "incident" and state["position"] == emergency:
+        state["stage"] = "hospital"
         if not recalculate_active_route():
             return
-
-    if state["phase"] == "hospital" and current == hospital:
-        stop_simulation()
-        road_info_var.set(f"Arrived at hospital intersection {hospital}.")
+    if state["stage"] == "hospital" and state["position"] == state["selected_hospital"]:
+        stop_dispatch()
+        status_var.set(f"Arrived at fastest reachable hospital {state['selected_hospital']}.")
+        update_summary()
+        draw_map()
         return
-
-    route = state["route"]
-    if len(route) < 2:
-        if not recalculate_active_route():
-            return
-        route = state["route"]
-        if len(route) < 2:
-            stop_simulation()
+    if len(state["route"]) < 2:
+        if not recalculate_active_route() or len(state["route"]) < 2:
+            stop_dispatch()
             return
 
-    next_node = route[1]
+    current = state["position"]
+    next_node = state["route"][1]
     if road_graph[current][next_node].get("condition", "normal") == "blocked":
-        road_info_var.set("Next road is blocked. Recalculating route.")
+        status_var.set("Next road is blocked. Recalculating from the current intersection.")
         if recalculate_active_route():
             root.after(700, move_one_step)
         return
 
     road_time = road_graph[current][next_node]["travel_time"]
     state["position"] = next_node
-
-    if state["phase"] == "emergency" and next_node == emergency:
-        state["phase"] = "hospital"
+    state["route"] = state["route"][1:]
+    state["remaining_time"] = max(0, state["remaining_time"] - road_time)
+    if state["stage"] == "incident" and next_node == emergency:
+        state["stage"] = "hospital"
         if not recalculate_active_route():
             return
     else:
-        state["route"] = state["route"][1:]
-        state["remaining_time"] = max(
-            0, state["remaining_time"] - road_time
-        )
-
-    update_route_text()
+        status_var.set(f"Ambulance moved to intersection {next_node}.")
+    update_summary()
     draw_map()
 
-    if state["position"] == hospital:
-        stop_simulation()
-        road_info_var.set(f"Arrived at hospital intersection {hospital}.")
+    if state["stage"] == "hospital" and state["position"] == state["selected_hospital"]:
+        stop_dispatch()
+        status_var.set(f"Arrived at fastest reachable hospital {state['selected_hospital']}.")
+        update_summary()
         return
-
     root.after(700, move_one_step)
 
 
-def start_or_stop_simulation():
-    """Start the trip or stop an active trip."""
+def start_or_stop_dispatch():
+    """Start or stop the automatically planned ambulance simulation."""
     if state["running"]:
-        stop_simulation()
-        road_info_var.set(f"Simulation paused at intersection {state['position']}.")
+        stop_dispatch()
+        status_var.set(f"Dispatch paused at intersection {state['position']}.")
         return
-
-    start, emergency, hospital, algorithm = selected_values()
-    state["position"] = start
-    state["phase"] = "hospital" if start == emergency else "emergency"
-
-    route, total_time, _ = plan_mission(
-        algorithm, start, emergency, hospital
-    )
-    if not route:
-        messagebox.showwarning("No route", "No complete route is available.")
+    update_preview()
+    if not state["plan"] or not state["plan"]["success"]:
+        messagebox.showwarning("Dispatch unavailable", "No route to the emergency is available.")
         return
-
-    state["route"] = route
-    state["remaining_time"] = total_time
+    state["position"] = int(start_var.get())
+    state["stage"] = "incident"
+    state["route"] = state["plan"]["response_leg"]["path"]
+    state["remaining_time"] = state["plan"]["response_leg"]["travel_time"]
+    state["selected_hospital"] = state["plan"]["recommended_hospital"]
     state["running"] = True
-    start_button.configure(text="Stop simulation")
-    set_controls_running(True)
-    road_info_var.set("Simulation running. Use road controls to update conditions.")
-    update_route_text()
+    dispatch_button.configure(text="Stop dispatch")
+    set_mission_controls_enabled(False)
+    status_var.set("Ambulance dispatched. Road controls remain available for automatic replanning.")
+    update_summary()
     draw_map()
     root.after(700, move_one_step)
 
 
 def apply_road_condition():
-    """Apply the selected condition and replan if a trip is active."""
+    """Change an edge's condition and refresh the route recommendation."""
     try:
         first, second = (int(value) for value in road_var.get().split("-"))
         condition = condition_var.get()
@@ -518,25 +375,101 @@ def apply_road_condition():
     except (ValueError, KeyError) as error:
         messagebox.showerror("Road update failed", str(error))
         return
-
-    road_info_var.set(f"Road {first}-{second} is now {condition}.")
+    traffic_summary_var.set(f"Road {first}-{second}: {condition}. Congestion multiplier: 1.5× (simulated).")
     if state["running"]:
         recalculate_active_route()
     else:
         update_preview()
-    update_comparison()
+        status_var.set(f"Road {first}-{second} is {condition}; route and hospital recommendation updated.")
 
 
 def selection_changed(event=None):
-    """Update the route when a mission selection changes."""
-    if not state["running"]:
-        update_preview()
+    """Refresh the route preview after a location changes."""
+    update_preview()
 
 
-start_button.configure(command=start_or_stop_simulation)
+dispatch_button.configure(command=start_or_stop_dispatch)
 road_button.configure(command=apply_road_condition)
-for box in (start_box, emergency_box, hospital_box, algorithm_box):
-    box.bind("<<ComboboxSelected>>", selection_changed)
+start_box.bind("<<ComboboxSelected>>", selection_changed)
+emergency_box.bind("<<ComboboxSelected>>", selection_changed)
+
+# Search algorithms are presented separately from the live dispatch workflow.
+research_tab.columnconfigure(0, weight=1)
+research_tab.rowconfigure(0, weight=1)
+research_columns = ttk.Frame(research_tab)
+research_columns.grid(row=0, column=0, sticky="nsew")
+research_columns.columnconfigure(0, weight=3)
+research_columns.columnconfigure(1, weight=2)
+research_columns.rowconfigure(0, weight=1)
+comparison_box = ttk.LabelFrame(research_columns, text="Repeated algorithm comparison", style="Section.TLabelframe", padding=12)
+comparison_box.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+comparison_box.columnconfigure(0, weight=1)
+comparison_box.rowconfigure(1, weight=1)
+ttk.Label(comparison_box, text="BFS, UCS, and A* use the same origin and emergency. Timings are medians over repeated runs.", style="Section.TLabel", wraplength=700).grid(row=0, column=0, sticky="w", pady=(0, 9))
+comparison_table = ttk.Treeview(comparison_box, columns=("scenario", "algorithm", "travel", "distance", "expanded", "median"), show="headings", height=12)
+for column, title, width in (("scenario", "Scenario", 205), ("algorithm", "Algorithm", 115), ("travel", "Time (min)", 82), ("distance", "Distance (km)", 95), ("expanded", "Expanded", 76), ("median", "Median (ms)", 88)):
+    comparison_table.heading(column, text=title)
+    comparison_table.column(column, width=width, anchor="w" if column in ("scenario", "algorithm") else "center")
+comparison_table.grid(row=1, column=0, sticky="nsew")
+comparison_status_var = tk.StringVar(value="No comparison has been run yet.")
+
+
+def run_comparison():
+    """Show all algorithm metrics for the normal, congestion, and blocked cases."""
+    try:
+        start, emergency = selected_locations()
+        table = evaluate_scenarios(road_graph, positions, start, emergency, repeats=21)
+    except (ValueError, KeyError) as error:
+        messagebox.showerror("Comparison failed", str(error))
+        return
+    for row in comparison_table.get_children():
+        comparison_table.delete(row)
+    for _, row in table.iterrows():
+        comparison_table.insert("", "end", values=(row["Scenario"], row["Algorithm"], row["Travel time (min)"], row["Distance (km)"], row["Expanded nodes"], row["Median time (ms)"]))
+    comparison_status_var.set("Normal, congestion on road 2-3, and blockage of road 2-3. Timings vary by machine; fewer expansions do not guarantee lower wall-clock time.")
+
+
+ttk.Button(comparison_box, text="Run 21-repeat comparison", command=run_comparison).grid(row=2, column=0, sticky="w", pady=(9, 4))
+ttk.Label(comparison_box, textvariable=comparison_status_var, style="Section.TLabel", wraplength=700).grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+bfs_box = ttk.LabelFrame(research_columns, text="BFS demonstration", style="Section.TLabelframe", padding=12)
+bfs_box.grid(row=0, column=1, sticky="nsew")
+bfs_box.columnconfigure(1, weight=1)
+ttk.Label(bfs_box, text="Start", style="Section.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=5)
+bfs_start_var = tk.StringVar(value=str(default_start))
+bfs_start_box = ttk.Combobox(bfs_box, textvariable=bfs_start_var, values=intersections, state="readonly", width=8)
+bfs_start_box.grid(row=0, column=1, sticky="ew", pady=5)
+ttk.Label(bfs_box, text="Destination", style="Section.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=5)
+bfs_goal_var = tk.StringVar(value=str(default_emergency))
+bfs_goal_box = ttk.Combobox(bfs_box, textvariable=bfs_goal_var, values=intersections, state="readonly", width=8)
+bfs_goal_box.grid(row=1, column=1, sticky="ew", pady=5)
+bfs_result_var = tk.StringVar(value="BFS is an educational fewest-roads demonstration; it does not choose dispatch routes.")
+
+
+def run_bfs_demo():
+    """Run BFS only when requested in the research tab."""
+    try:
+        result = demonstrate_bfs(road_graph, int(bfs_start_var.get()), int(bfs_goal_var.get()))
+    except (ValueError, KeyError) as error:
+        messagebox.showerror("BFS demonstration failed", str(error))
+        return
+    if not result["path"]:
+        bfs_result_var.set("No open route exists for these intersections.")
+        return
+    bfs_result_var.set(f"Fewest-edges path: {' -> '.join(map(str, result['path']))}\nTravel time on it: {result['travel_time']:g} min\nDistance: {result['distance_km']:.2f} km\nExpanded nodes: {result['expanded_nodes']}\nBFS minimizes edges, not travel time.")
+
+
+ttk.Button(bfs_box, text="Run BFS demonstration", command=run_bfs_demo).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 3))
+ttk.Label(bfs_box, textvariable=bfs_result_var, style="Section.TLabel", wraplength=340, justify="left").grid(row=3, column=0, columnspan=2, sticky="nw", pady=(8, 0))
+
+data_box = ttk.LabelFrame(research_columns, text="Kaggle data and ML status", style="Section.TLabelframe", padding=12)
+data_box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+ttk.Label(data_box, text=("Run `python .\\src\\traffic_prediction.py` for an optional hourly vehicle-count forecast. "
+    "traffic.csv covers four external Junction IDs and ends in 2017; none maps to this synthetic city, so forecasts do not change route costs. "
+    "The response-time dataset has near-zero measured association between distance and response time (r≈0.001). "
+    "The accident dataset has no route IDs or travel-time target. Current traffic and congestion remain simulated."),
+    style="Section.TLabel", wraplength=1100, justify="left").pack(anchor="w")
+
 
 update_preview()
 root.mainloop()

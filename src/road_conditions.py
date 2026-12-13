@@ -1,27 +1,37 @@
 from astar import a_star_search
 from city_map import create_city_map, display_city_map
 
+CONGESTION_MULTIPLIER = 1.5
 
-def set_road_condition(road_graph, start, end, condition):
-    """Set a road to normal, congested, or blocked."""
-    condition = condition.lower()
+
+def set_road_condition(
+    road_graph, start, end, condition,
+    congestion_multiplier=CONGESTION_MULTIPLIER,
+):
+    """Update a simulated road condition and its current travel time."""
+    condition = condition.strip().lower()
     allowed_conditions = ["normal", "congested", "blocked"]
 
     if condition not in allowed_conditions:
         raise ValueError("Condition must be normal, congested, or blocked.")
     if not road_graph.has_edge(start, end):
         raise ValueError(f"There is no road between intersections {start} and {end}.")
+    if congestion_multiplier < 1:
+        raise ValueError("The congestion multiplier must be at least 1.")
 
     road = road_graph[start][end]
     normal_time = road["normal_travel_time"]
     road["condition"] = condition
 
     if condition == "normal":
+        road["traffic_multiplier"] = 1.0
         road["travel_time"] = normal_time
     elif condition == "congested":
-        road["travel_time"] = normal_time * 2
+        road["traffic_multiplier"] = congestion_multiplier
+        road["travel_time"] = normal_time * congestion_multiplier
     else:
-        # The original cost is retained so the road can be reopened later.
+        road["traffic_multiplier"] = 1.0
+        # The edge remains in the map for display, but searches skip it.
         road["travel_time"] = normal_time
 
 

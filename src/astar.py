@@ -41,9 +41,39 @@ def make_heuristic(road_graph, positions, hospitals):
     return estimate_time
 
 
+def heuristic_is_admissible(road_graph, positions):
+    """Check that map geometry and edge costs support the scaled Euclidean heuristic."""
+    if any(node not in positions for node in road_graph.nodes):
+        return False
+
+    for start, end, details in road_graph.edges(data=True):
+        if details.get("condition", "normal") == "blocked":
+            continue
+        if details.get("travel_time", -1) < 0:
+            return False
+        if euclidean_distance(positions, start, end) <= 0:
+            return False
+
+    # The heuristic scale is the smallest open-road time per map unit.
+    # Euclidean distance never exceeds the length of a road path, so this
+    # lower bound cannot overestimate the remaining travel time.
+    return True
+
+
 def a_star_search(road_graph, positions, start, hospitals):
     """Find the minimum-travel-time route with A* search."""
-    heuristic = make_heuristic(road_graph, positions, hospitals)
+    if start not in road_graph:
+        return [], [], 0, None
+
+    hospitals = [hospital for hospital in hospitals if hospital in road_graph]
+    if not hospitals:
+        return [], [], 0, None
+
+    if heuristic_is_admissible(road_graph, positions):
+        heuristic = make_heuristic(road_graph, positions, hospitals)
+    else:
+        # A zero estimate preserves optimality and makes A* behave like UCS.
+        heuristic = lambda intersection: 0
 
     # Each heap item is (estimated total cost f, known cost g, intersection).
     priority_queue = [(heuristic(start), 0, start)]

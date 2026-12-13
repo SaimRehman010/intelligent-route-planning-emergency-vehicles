@@ -1,3 +1,6 @@
+"""Repeatable BFS, UCS, and A* comparisons over identical road scenarios."""
+
+import statistics
 import time
 
 import pandas as pd
@@ -5,98 +8,147 @@ import pandas as pd
 from astar import a_star_search
 from bfs import breadth_first_search
 from city_map import create_city_map
+from road_conditions import set_road_condition
 from ucs import uniform_cost_search
 
 
-def route_for_algorithm(name, road_graph, positions, start, destination):
-    """Run one algorithm for a single leg and return its path and expansions."""
-    if start == destination:
-        return [start], 0
-
-    goals = [destination]
-    if name == "BFS":
-        route, _, expanded = breadth_first_search(road_graph, start, goals)
-    elif name == "UCS / Dijkstra":
-        route, _, expanded, _ = uniform_cost_search(road_graph, start, goals)
+def run_search(algorithm, road_graph, positions, start, goal):
+    """Run one of the three shared search implementations."""
+    if algorithm == "BFS":
+        route, _, expanded = breadth_first_search(road_graph, start, [goal])
+    elif algorithm == "UCS / Dijkstra":
+        route, _, expanded, _ = uniform_cost_search(road_graph, start, [goal])
     else:
         route, _, expanded, _ = a_star_search(
-            road_graph, positions, start, goals
+            road_graph, positions, start, [goal]
         )
     return route, expanded
 
 
-def calculate_travel_cost(road_graph, route):
-    """Add the travel-time costs for the roads in a route."""
-    total_cost = 0
-    for index in range(len(route) - 1):
-        start = route[index]
-        end = route[index + 1]
-        total_cost += road_graph[start][end]["travel_time"]
-    return total_cost
+def route_summary(road_graph, route):
+    """Calculate current travel time and distance for a found path."""
+    if not route:
+        return None, None
+
+    total_time = 0
+    total_distance = 0.0
+    for first, second in zip(route, route[1:]):
+        total_time += road_graph[first][second]["travel_time"]
+        total_distance += road_graph[first][second]["distance_km"]
+    return total_time, round(total_distance, 2)
 
 
-def build_comparison_table(
-    road_graph, positions, start, emergency, hospital
-):
-    """Compare the three algorithms over the same two-leg mission."""
+def compare_one_scenario(road_graph, positions, start, goal, scenario, repeats=21):
+    """Compare all algorithms using repeated median execution-time measurements."""
     rows = []
-    algorithm_names = ["BFS", "UCS / Dijkstra", "A* Search"]
 
-    for name in algorithm_names:
-        search_name = name
-        if name == "A* Search":
-            search_name = "A* Search"
+    for algorithm in ("BFS", "UCS / Dijkstra", "A* Search"):
+        timings = []
+        route = []
+        expanded = 0
 
-        start_time = time.perf_counter()
-
-        first_leg, first_expanded = route_for_algorithm(
-            search_name, road_graph, positions, start, emergency
-        )
-        if first_leg:
-            second_leg, second_expanded = route_for_algorithm(
-                search_name, road_graph, positions, emergency, hospital
+        for _ in range(max(1, repeats)):
+            start_time = time.perf_counter()
+            route, expanded = run_search(
+                algorithm, road_graph, positions, start, goal
             )
+            timings.append((time.perf_counter() - start_time) * 1000)
+
+        total_time, distance = route_summary(road_graph, route)
+        rows.append({
+            "Scenario": scenario,
+            "Algorithm": algorithm,
+            "Path": " -> ".join(str(node) for node in route) if route else "No route",
+            "Travel time (min)": total_time if route else "N/A",
+            "Distance (km)": distance if route else "N/A",
+            "Expanded nodes": expanded,
+            "Median time (ms)": round(statistics.median(timings), 3),
+        })
+
+    return rows
+
+
+def evaluate_scenarios(road_graph, positions, start, goal, repeats=21):
+    """Measure normal, congested, and blocked versions of the same trip."""
+    rows = []
+    scenarios = [
+        ("Normal (simulated)", None),
+        ("Congestion on road 2-3 (simulated)", "congested"),
+        ("Road 2-3 blocked", "blocked"),
+    ]
+
+    for scenario_name, condition in scenarios:
+        scenario_graph = road_graph.copy()
+        if condition:
+            set_road_condition(scenario_graph, 2, 3, condition)
         else:
-            second_leg = []
-            second_expanded = 0
-
-        execution_ms = (time.perf_counter() - start_time) * 1000
-        expanded_count = first_expanded + second_expanded
-
-        if first_leg and second_leg:
-            full_route = first_leg + second_leg[1:]
-            path_text = " -> ".join(str(node) for node in full_route)
-            total_cost = calculate_travel_cost(road_graph, full_route)
-        else:
-            path_text = "No route"
-            total_cost = "N/A"
-
-        rows.append(
-            {
-                "Algorithm name": name,
-                "Path found": path_text,
-                "Total travel cost (min)": total_cost,
-                "Nodes expanded": expanded_count,
-                "Execution time (ms)": round(execution_ms, 3),
-            }
-        )
+            for first, second in scenario_graph.edges:
+                set_road_condition(scenario_graph, first, second, "normal")
+        rows.extend(compare_one_scenario(
+            scenario_graph, positions, start, goal, scenario_name, repeats
+        ))
 
     return pd.DataFrame(rows)
 
 
-def compare_algorithms():
-    """Run and print the default comparison from start to emergency to hospital."""
-    road_graph, positions, start, emergency, hospitals = create_city_map()
-    hospital = hospitals[-1]
-    comparison_table = build_comparison_table(
-        road_graph, positions, start, emergency, hospital
-    )
+def build_comparison_table(
+    road_graph, positions, start, emergency, hospital, repeats=21
+):
+    """Keep the earlier mission comparison API for other project modules."""
+    rows = []
+    for algorithm in ("BFS", "UCS / Dijkstra", "A* Search"):
+        timings = []
+        full_route = []
+        expanded_total = 0
 
-    print(f"Start: intersection {start}")
-    print(f"Emergency destination: intersection {emergency}")
-    print(f"Hospital: intersection {hospital}\n")
-    print(comparison_table.to_string(index=False))
-    return comparison_table
+        for _ in range(max(1, repeats)):
+            before = time.perf_counter()
+            first, first_expanded = run_search(
+                algorithm, road_graph, positions, start, emergency
+            )
+            second, second_expanded = ([], 0)
+            if first:
+                second, second_expanded = run_search(
+                    algorithm, road_graph, positions, emergency, hospital
+                )
+            timings.append((time.perf_counter() - before) * 1000)
+            expanded_total = first_expanded + second_expanded
+            full_route = first + second[1:] if first and second else []
+
+        total_time, distance = route_summary(road_graph, full_route)
+        rows.append({
+            "Algorithm name": algorithm,
+            "Path found": " -> ".join(str(node) for node in full_route) if full_route else "No route",
+            "Total travel cost (min)": total_time if full_route else "N/A",
+            "Distance (km)": distance if full_route else "N/A",
+            "Nodes expanded": expanded_total,
+            "Median execution time (ms)": round(statistics.median(timings), 3),
+        })
+    return pd.DataFrame(rows)
+
+
+def demonstrate_bfs(road_graph, start, goal):
+    """Return the BFS route and search details for the educational section."""
+    route, visited, expanded = breadth_first_search(road_graph, start, [goal])
+    total_time, distance = route_summary(road_graph, route)
+    return {
+        "path": route,
+        "visited": visited,
+        "expanded_nodes": expanded,
+        "travel_time": total_time,
+        "distance_km": distance,
+    }
+
+
+def compare_algorithms():
+    """Print the repeated comparison for the project's default mission."""
+    road_graph, positions, start, emergency, _ = create_city_map()
+    table = evaluate_scenarios(
+        road_graph, positions, start, emergency, repeats=21
+    )
+    print(f"Start: {start}; emergency: {emergency}; timings are medians of 21 runs.\n")
+    print(table.to_string(index=False))
+    return table
 
 
 if __name__ == "__main__":

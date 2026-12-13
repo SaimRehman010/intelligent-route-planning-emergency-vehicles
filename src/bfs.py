@@ -6,6 +6,13 @@ from city_map import create_city_map
 
 def breadth_first_search(road_graph, start, hospitals):
     """Return a route, visit order, and expanded-node count using BFS."""
+    if start not in road_graph:
+        return [], [], 0
+
+    hospitals = [hospital for hospital in hospitals if hospital in road_graph]
+    if not hospitals:
+        return [], [], 0
+
     queue = [start]
     parent = {start: None}
     visited_order = []

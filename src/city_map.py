@@ -11,6 +11,7 @@ AMBULANCE_START = 1
 def create_city_map():
     """Create a grid city with roads and their normal travel costs."""
     road_graph = nx.Graph()
+    road_graph.graph["traffic_source"] = "simulated"
     positions = {}
 
     # Add 20 intersections in five columns and four rows.
@@ -36,6 +37,7 @@ def create_city_map():
                     normal_travel_time=travel_time,
                     travel_time=travel_time,
                     condition="normal",
+                    traffic_multiplier=1.0,
                 )
 
             if row < 3:
@@ -49,6 +51,7 @@ def create_city_map():
                     normal_travel_time=travel_time,
                     travel_time=travel_time,
                     condition="normal",
+                    traffic_multiplier=1.0,
                 )
 
     # Mark the special locations so other code can identify them.

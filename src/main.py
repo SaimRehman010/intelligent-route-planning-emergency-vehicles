@@ -1,44 +1,68 @@
+"""Command-line demonstration of automatic emergency dispatch planning."""
+
 from city_map import create_city_map
-from search_algorithms import astar_route, bfs_route, route_travel_time, ucs_route
+from route_planning import plan_emergency_route
 from visualize_map import draw_city
 
 
-def show_route(name, road_graph, route):
-    if route:
-        travel_time = route_travel_time(road_graph, route)
-        print(f"{name}: {route}")
-        print(f"  Estimated travel time: {travel_time} minutes")
-    else:
-        print(f"{name}: no route found")
-
-
 def main():
-    road_graph, positions, ambulance_start, accident_location, hospitals = (
-        create_city_map()
+    road_graph, positions, ambulance_start, emergency, hospitals = create_city_map()
+    plan = plan_emergency_route(
+        road_graph, positions, ambulance_start, emergency, hospitals
     )
 
-    print("Intelligent Route Planning for Emergency Vehicles")
-    print(f"Ambulance starts at intersection {ambulance_start}.")
-    print(f"Accident is at intersection {accident_location}.")
-    print(f"Hospitals are at intersections {hospitals}.\n")
+    print("Intelligent Emergency Route Planning")
+    print(f"Ambulance location: intersection {ambulance_start}")
+    print(f"Emergency location: intersection {emergency}")
+    print("Traffic source: simulated; no live feed or city-matched traffic data.\n")
 
-    bfs_path = bfs_route(road_graph, ambulance_start, accident_location)
-    ucs_path = ucs_route(road_graph, ambulance_start, accident_location)
-    astar_path = astar_route(
-        road_graph, positions, ambulance_start, accident_location
-    )
+    if not plan["success"]:
+        print(f"Dispatch warning: {plan['message']}")
+        return
 
-    show_route("BFS (fewest roads)", road_graph, bfs_path)
-    show_route("UCS / Dijkstra (lowest travel time)", road_graph, ucs_path)
-    show_route("A* (lowest travel time estimate)", road_graph, astar_path)
+    response = plan["response_leg"]
+    print(f"Recommended response route ({response['algorithm']}): {response['path']}")
+    print(f"Estimated response time: {response['travel_time']:g} minutes")
+    print(f"Route distance: {response['distance_km']:.2f} km")
+    print(f"UCS verification: {'passed' if response['verified'] else 'failed'}")
+
+    hospital_leg = plan["hospital_leg"]
+    if hospital_leg:
+        print(
+            f"Fastest reachable hospital: intersection "
+            f"{plan['recommended_hospital']}"
+        )
+        print(f"Hospital route from emergency: {hospital_leg['path']}")
+        print(
+            f"Hospital travel time: {hospital_leg['travel_time']:g} minutes; "
+            f"distance: {hospital_leg['distance_km']:.2f} km"
+        )
+        print(
+            f"Estimated full mission: {plan['mission_time']:g} minutes, "
+            f"{plan['mission_distance_km']:.2f} km"
+        )
+        print("Hospital capacity and availability are not provided by this map.")
+        full_route = response["path"] + hospital_leg["path"][1:]
+    else:
+        print("No hospital is reachable; capacity is not modeled.")
+        full_route = response["path"]
+
+    if plan["alternatives"]:
+        alternate = plan["alternatives"][0]
+        print(
+            f"Alternative response route: {alternate['path']} "
+            f"({alternate['travel_time']:g} min)"
+        )
 
     draw_city(
         road_graph,
         positions,
-        astar_path,
+        full_route,
         ambulance_start,
-        accident_location,
+        emergency,
         hospitals,
+        recommended_hospital=plan["recommended_hospital"],
+        alternative_routes=[item["path"] for item in plan["alternatives"]],
     )
 
 
