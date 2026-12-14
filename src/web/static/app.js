@@ -3,6 +3,9 @@
 const state = {
   map: null,
   roads: null,
+  intersections: null,
+  intersectionsVisible: false,
+  intersectionZoomHandler: null,
   routeLayer: null,
   alternativeLayers: [],
   markerLayer: null,
@@ -12,6 +15,8 @@ const state = {
   selectionMode: null,
   dispatch: null,
   toastTimer: null,
+  trafficAvailable: false,
+  trafficConfigured: false,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -26,10 +31,21 @@ function showToast(message, isError = false) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 20000);
+  let response;
+  try {
+    response = await fetch(path, {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+      signal: options.signal || controller.signal,
+    });
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("The server took too long to respond. Please try again.");
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(data.detail || data.message || `Request failed (${response.status})`);
@@ -70,11 +86,16 @@ function initMap() {
 
 function roadPopup(properties) {
   const distance = fmt(properties.distance_m, 0);
+  const condition = properties.traffic_status || "unavailable";
+  const traffic = condition === "unavailable"
+    ? "Traffic condition unavailable; route time uses a free-flow estimate."
+    : `${condition.toUpperCase()} · ${escapeHtml(properties.traffic_source)} · ${escapeHtml(properties.traffic_observed_at || "timestamp unavailable")}`;
   return `<div class="road-popup-title">${escapeHtml(properties.name)}</div>`
     + `<div>${escapeHtml(properties.highway)} · ${distance} m</div>`
     + `<div>Speed: ${fmt(properties.speed_kph, 0)} km/h (${escapeHtml(properties.speed_source)})</div>`
     + `<div>One-way tag: ${escapeHtml(properties.oneway)}</div>`
-    + '<div class="road-popup-source">Traffic condition unavailable; route time uses free-flow estimate.</div>';
+    + `<div class="road-popup-source">${traffic}</div>`
+    + (properties.traffic_incident ? `<div>${escapeHtml(properties.traffic_incident)}</div>` : "");
 }
 
 function escapeHtml(value) {
@@ -83,14 +104,18 @@ function escapeHtml(value) {
   })[character]);
 }
 
-async function loadNetwork() {
+async function loadNetwork(fitMap = false) {
   const collection = await api("/api/map/network");
+  if (state.roads) state.map.removeLayer(state.roads);
+  const renderer = L.canvas({ padding: 0.5 });
   state.roads = L.geoJSON(collection, {
-    style: (feature) => feature.properties.feature_type === "intersection"
-      ? {} : { color: "#748493", weight: 1.15, opacity: 0.72 },
-    pointToLayer: (_feature, latlng) => L.circleMarker(latlng, {
-      radius: 1.7, color: "#748493", weight: 0.5, fillColor: "#f8fbfc", fillOpacity: 0.9,
-    }),
+    renderer,
+    filter: (feature) => feature.properties.feature_type !== "intersection",
+    style: (feature) => {
+      if (feature.properties.feature_type === "intersection") return {};
+      const colors = { normal: "#15956a", congested: "#e59025", heavy: "#dc453f", blocked: "#791f32", unavailable: "#748493" };
+      return { color: colors[feature.properties.traffic_status] || colors.unavailable, weight: 1.35, opacity: 0.68 };
+    },
     onEachFeature: (feature, layer) => {
       if (feature.properties.feature_type === "intersection") return;
       layer.on("click", (event) => {
@@ -99,8 +124,26 @@ async function loadNetwork() {
       });
     },
   }).addTo(state.map);
+  if (state.intersections) state.map.removeLayer(state.intersections);
+  if (state.intersectionZoomHandler) state.map.off("zoomend", state.intersectionZoomHandler);
+  state.intersectionsVisible = false;
+  state.intersections = L.geoJSON(collection, {
+    renderer,
+    filter: (feature) => feature.properties.feature_type === "intersection",
+    pointToLayer: (_feature, latlng) => L.circleMarker(latlng, {
+      radius: 1.6, color: "#607689", weight: 0.5, fillColor: "#f8fbfc", fillOpacity: 0.75,
+    }),
+  });
+  state.intersectionZoomHandler = () => {
+    const shouldShow = state.map.getZoom() >= 17;
+    if (shouldShow && !state.intersectionsVisible) state.intersections.addTo(state.map);
+    if (!shouldShow && state.intersectionsVisible) state.map.removeLayer(state.intersections);
+    state.intersectionsVisible = shouldShow;
+  };
+  state.map.on("zoomend", state.intersectionZoomHandler);
+  state.intersectionZoomHandler();
   const bounds = state.roads.getBounds();
-  if (bounds.isValid()) state.map.fitBounds(bounds.pad(0.04));
+  if (fitMap && bounds.isValid()) state.map.fitBounds(bounds.pad(0.04));
 }
 
 function updateMarkers() {
@@ -272,6 +315,10 @@ async function dispatch(recalculate = false) {
         hospital_id: byId("hospital-select").value,
       }),
     });
+    if (result.map_updated) {
+      await loadNetwork();
+      await loadTraffic();
+    }
     if (!result.success) {
       clearCurrentRoute();
       byId("form-message").textContent = result.message || "No route is available.";
@@ -327,10 +374,36 @@ async function loadHospitals() {
 
 async function loadTraffic() {
   const data = await api("/api/traffic");
+  state.trafficAvailable = data.current_source === "real_time";
+  state.trafficConfigured = Boolean(data.sources?.real_time?.configured);
   byId("stat-observations").textContent = String(data.road_level_observations);
   byId("stat-congested").textContent = `${data.congested_roads_known} known`;
   byId("stat-blocked").textContent = `${data.blocked_roads_known} known`;
   byId("last-update").textContent = data.last_update || "No live observation";
+  byId("traffic-headline").textContent = data.current_label;
+  byId("traffic-detail-label").textContent = data.current_source === "real_time"
+    ? `${data.mapped_edges} exact OSM edge matches` : "Road conditions are unknown";
+  byId("traffic-source-chip").textContent = data.current_source === "real_time"
+    ? `Live · ${data.sources.real_time.provider}` : "OSM free-flow estimates";
+  byId("traffic-note").textContent = data.reason || "Historical zone data and model estimates remain separate from road observations.";
+  byId("stat-observation-detail").textContent = data.current_source === "real_time"
+    ? `${data.mapped_edges} matched OSM edges` : "No mapped road observations";
+  byId("stat-congested-detail").textContent = data.current_source === "real_time"
+    ? "Congested and heavy observations" : "No feed; other roads unknown";
+  byId("stat-blocked-detail").textContent = data.current_source === "real_time"
+    ? "Verified closure reports only" : "Closure data unavailable";
+  byId("traffic-observation-summary").textContent = `${data.road_level_observations} · ${data.mapped_edges} edges`;
+  byId("traffic-last-observation").textContent = data.last_update || "Unavailable";
+  const incidentList = byId("incident-list");
+  incidentList.innerHTML = data.incidents?.length
+    ? data.incidents.map((item) => `<div class="incident-item"><strong>${escapeHtml(item.road_name)}</strong><span>${escapeHtml(item.description)}</span><small>${escapeHtml(item.source)} · ${escapeHtml(item.observed_at)}</small></div>`).join("")
+    : '<span class="muted">No verified incidents available.</span>';
+  const conditionCard = byId("traffic-condition-card");
+  conditionCard.innerHTML = data.current_source === "real_time"
+    ? `<span class="warning-icon">●</span><div><strong>Live observations · ${escapeHtml(data.sources.real_time.provider)}</strong><small>${data.mapped_edges} exact OSM edge matches · observed ${escapeHtml(data.last_update || "time unavailable")}</small></div>`
+    : `<span class="warning-icon">!</span><div><strong>Live data unavailable</strong><small>${escapeHtml(data.reason || "Displayed route times use OSM free-flow estimates.")}</small></div>`;
+  byId("traffic-status-dot").className = `status-dot ${data.current_source === "real_time" ? "status-good" : "status-muted"}`;
+  return data;
 }
 
 function renderBars(container, rows, valueKey, labelKey, colorClass = "") {
@@ -392,11 +465,13 @@ async function loadAnalytics() {
   }
 }
 
-async function refreshDashboard() {
+async function refreshDashboard(silent = false) {
   try {
+    const result = await api("/api/traffic/refresh", { method: "POST" });
+    if (result.map_updated) await loadNetwork();
     await loadTraffic();
-    if (state.dispatch) await dispatch(true);
-    else showToast("Traffic status refreshed. No live road observations are available.");
+    if (result.route) renderDispatch(result.route);
+    if (!silent) showToast(result.message);
   } catch (error) {
     showToast(error.message, true);
   }
@@ -405,7 +480,7 @@ async function refreshDashboard() {
 async function startDashboard() {
   initMap();
   byId("dispatch-button").addEventListener("click", () => dispatch(false));
-  byId("refresh-button").addEventListener("click", refreshDashboard);
+  byId("refresh-button").addEventListener("click", () => refreshDashboard(false));
   byId("fit-map-button").addEventListener("click", () => {
     const bounds = state.roads?.getBounds();
     if (bounds?.isValid()) state.map.fitBounds(bounds.pad(0.04));
@@ -414,10 +489,13 @@ async function startDashboard() {
     button.addEventListener("click", () => setSelectionMode(button.dataset.mode));
   });
   try {
-    await loadNetwork();
+    await loadNetwork(true);
     await loadHealth();
     await Promise.all([loadHospitals(), loadTraffic(), loadAnalytics()]);
     state.map.invalidateSize();
+    window.setInterval(() => {
+      if ((state.trafficAvailable || state.trafficConfigured) && !document.hidden) refreshDashboard(true);
+    }, 60000);
   } catch (error) {
     showToast(error.message, true);
     byId("map-instruction").textContent = "Unable to load map data from the local server.";

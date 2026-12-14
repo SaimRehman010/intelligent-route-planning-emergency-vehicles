@@ -32,100 +32,59 @@ def geographic_distance_m(positions, first, second):
     return 2 * earth_radius_m * math.asin(min(1.0, math.sqrt(value)))
 
 
-def make_heuristic(road_graph, positions, hospitals):
-    """Build an admissible estimate of time remaining to a hospital."""
-    if road_graph.graph.get("coordinate_system") == "WGS84":
-        maximum_speed_kph = max(
-            (
-                float(data["speed_kph"])
-                for _, _, _, data in iter_edges(road_graph)
-                if data.get("condition", "normal") != "blocked"
-                and float(data.get("speed_kph", 0)) > 0
-            ),
-            default=0.0,
-        )
+def build_heuristic(road_graph, positions, hospitals):
+    """Return (valid, heuristic), scanning edges once for a safe scale.
 
-        def geographic_estimate(node):
-            if maximum_speed_kph <= 0:
-                return 0.0
-            distance_m = min(
-                geographic_distance_m(positions, node, hospital)
-                for hospital in hospitals
-            )
-            return distance_m / 1000.0 / maximum_speed_kph * 60.0
+    The scale is the smallest observed time per road-distance unit. A straight
+    line is never longer than a road path, so this is an admissible lower bound.
+    WGS84 distances use metres and the Haversine formula; synthetic maps use
+    their own Euclidean coordinate units.
+    """
+    hospitals = [node for node in hospitals if node in road_graph]
+    if not hospitals or any(node not in positions for node in road_graph):
+        return False, lambda _node: 0.0
 
-        return geographic_estimate
-
-    # Find the smallest travel-time cost for one unit of straight-line map distance.
-    minimum_time_per_map_unit = float("inf")
-    for start, end, _, details in iter_edges(road_graph):
-        if details.get("condition", "normal") == "blocked":
+    minimum_time_per_unit = float("inf")
+    is_geographic = road_graph.graph.get("coordinate_system") == "WGS84"
+    for start, end, _, data in iter_edges(road_graph):
+        if data.get("condition", "normal") == "blocked" or data.get("blocked", False):
             continue
-        edge_length = euclidean_distance(positions, start, end)
-        time_per_unit = details["travel_time"] / edge_length
-        minimum_time_per_map_unit = min(
-            minimum_time_per_map_unit, time_per_unit
-        )
+        try:
+            road_distance = (
+                float(data.get("distance_m", data.get("length", 0)))
+                if is_geographic
+                else euclidean_distance(positions, start, end)
+            )
+            travel_time = float(data["travel_time"])
+        except (KeyError, TypeError, ValueError):
+            return False, lambda _node: 0.0
+        if (not math.isfinite(road_distance) or road_distance <= 0
+                or not math.isfinite(travel_time) or travel_time < 0):
+            return False, lambda _node: 0.0
+        minimum_time_per_unit = min(minimum_time_per_unit, travel_time / road_distance)
 
-    if minimum_time_per_map_unit == float("inf"):
-        minimum_time_per_map_unit = 0
+    if minimum_time_per_unit == float("inf"):
+        return False, lambda _node: 0.0
 
-    def estimate_time(intersection):
-        # The ambulance may go to either hospital, so use the nearer one.
-        nearest_hospital_distance = min(
-            euclidean_distance(positions, intersection, hospital)
-            for hospital in hospitals
-        )
-        return nearest_hospital_distance * minimum_time_per_map_unit
+    distance = geographic_distance_m if is_geographic else euclidean_distance
 
-    return estimate_time
+    def estimate_time(node):
+        return min(distance(positions, node, hospital) for hospital in hospitals) * minimum_time_per_unit
+
+    return True, estimate_time
+
+
+def make_heuristic(road_graph, positions, hospitals):
+    """Build an admissible estimate of time remaining to one of the goals."""
+    return build_heuristic(road_graph, positions, hospitals)[1]
 
 
 def heuristic_is_admissible(road_graph, positions):
-    """Check that map geometry and edge costs support the scaled Euclidean heuristic."""
-    if any(node not in positions for node in road_graph.nodes):
-        return False
-
-    if road_graph.graph.get("coordinate_system") == "WGS84":
-        edges = [
-            (start, end, data)
-            for start, end, _, data in iter_edges(road_graph)
-            if data.get("condition", "normal") != "blocked"
-        ]
-        maximum_speed_kph = max(
-            (float(data.get("speed_kph", 0)) for _, _, data in edges),
-            default=0.0,
-        )
-        if maximum_speed_kph <= 0:
-            return False
-        for start, end, data in edges:
-            speed_kph = float(data.get("speed_kph", 0))
-            travel_time = float(data.get("travel_time", -1))
-            if speed_kph <= 0 or travel_time < 0:
-                return False
-            straight_line_min = (
-                geographic_distance_m(positions, start, end)
-                / 1000.0 / maximum_speed_kph * 60.0
-            )
-            if travel_time + 1e-9 < straight_line_min:
-                return False
-        return True
-
-    for start, end, _, details in iter_edges(road_graph):
-        if details.get("condition", "normal") == "blocked":
-            continue
-        if details.get("travel_time", -1) < 0:
-            return False
-        if euclidean_distance(positions, start, end) <= 0:
-            return False
-
-    # The heuristic scale is the smallest open-road time per map unit.
-    # Euclidean distance never exceeds the length of a road path, so this
-    # lower bound cannot overestimate the remaining travel time.
-    return True
+    """Check whether the graph supports a non-zero, safe distance scale."""
+    return build_heuristic(road_graph, positions, list(road_graph.nodes)[:1])[0]
 
 
-def a_star_search(road_graph, positions, start, hospitals):
+def a_star_search(road_graph, positions, start, hospitals, heuristic_context=None):
     """Find the minimum-travel-time route with A* search."""
     if start not in road_graph:
         return [], [], 0, None
@@ -134,11 +93,12 @@ def a_star_search(road_graph, positions, start, hospitals):
     if not hospitals:
         return [], [], 0, None
 
-    if heuristic_is_admissible(road_graph, positions):
-        heuristic = make_heuristic(road_graph, positions, hospitals)
-    else:
+    if heuristic_context is None:
+        heuristic_context = build_heuristic(road_graph, positions, hospitals)
+    heuristic_valid, heuristic = heuristic_context
+    if not heuristic_valid:
         # A zero estimate preserves optimality and makes A* behave like UCS.
-        heuristic = lambda intersection: 0
+        heuristic = lambda intersection: 0.0
 
     # Each heap item is (estimated total cost f, known cost g, intersection).
     priority_queue = [(heuristic(start), 0, start)]

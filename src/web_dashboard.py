@@ -1,5 +1,7 @@
 """FastAPI backend for the real Gulberg emergency dispatch dashboard."""
 
+import json
+import logging
 import statistics
 import time
 from contextlib import asynccontextmanager
@@ -8,7 +10,8 @@ from pathlib import Path
 
 import osmnx as ox
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -27,6 +30,7 @@ from route_planning import (
     route_distance,
     route_time,
 )
+from services.traffic_providers import JsonTrafficFeedProvider, apply_live_observations
 from services.traffic_service import real_time_status
 from ucs import uniform_cost_search
 from data.visualize_road_network import _edge_coordinates
@@ -35,6 +39,7 @@ from data.visualize_road_network import _edge_coordinates
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_FOLDER = PROJECT_ROOT / "src" / "web"
 MAX_SNAP_DISTANCE_METERS = 500
+LOGGER = logging.getLogger(__name__)
 
 
 class MapPoint(BaseModel):
@@ -84,8 +89,12 @@ def _feature_collection(graph):
                 "maxspeed_tag": str(maxspeed or "not tagged"),
                 "oneway": str(data.get("oneway_restriction", "unknown")),
                 "free_flow_time_min": float(data.get("normal_travel_time", 0)),
-                "traffic_status": "unavailable",
-                "traffic_source": "no road-level observation mapped",
+                "traffic_status": str(data.get("condition", "normal"))
+                if data.get("traffic_source") else "unavailable",
+                "traffic_source": str(data.get("traffic_source", "no road-level observation mapped")),
+                "traffic_observed_at": data.get("traffic_observed_at"),
+                "traffic_speed_kph": data.get("observed_speed_kph"),
+                "traffic_incident": data.get("traffic_incident"),
             },
         })
     for node, data in graph.nodes(data=True):
@@ -181,7 +190,7 @@ def _algorithm_comparison(graph, positions, start, goal, repeats=7):
     return rows
 
 
-def create_app(graph=None, hospitals=None):
+def create_app(graph=None, hospitals=None, traffic_provider=None):
     """Create the dashboard app; graph/hospital parameters help offline tests."""
 
     @asynccontextmanager
@@ -192,8 +201,26 @@ def create_app(graph=None, hospitals=None):
             application.state.hospitals = load_hospitals(application.state.graph)
         application.state.positions = graph_positions(application.state.graph)
         application.state.network_geojson = _feature_collection(application.state.graph)
+        application.state.network_geojson_json = json.dumps(
+            application.state.network_geojson, separators=(",", ":")
+        ).encode("utf-8")
+        application.state.graph_summary = graph_summary(application.state.graph)
         application.state.current_dispatch = None
+        application.state.current_dispatch_request = None
         application.state.analytics_cache = None
+        application.state.traffic_provider = application.state.traffic_provider or JsonTrafficFeedProvider()
+        application.state.traffic_summary = {
+            "source": None,
+            "observed_at": None,
+            "observation_count": 0,
+            "mapped_edge_count": 0,
+            "skipped_osm_way_ids": [],
+            "condition_counts": {name: 0 for name in ("normal", "congested", "heavy", "blocked")},
+            "incidents": [],
+            "changed": False,
+        }
+        if application.state.traffic_provider.configured:
+            refresh_traffic_graph()
         yield
 
     application = FastAPI(
@@ -202,9 +229,47 @@ def create_app(graph=None, hospitals=None):
         description="Local dashboard using the cached OpenStreetMap Gulberg drive graph.",
         lifespan=lifespan,
     )
+    # Compress the multi-megabyte OSM GeoJSON response on the wire.
+    application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.state.graph = graph
     application.state.hospitals = hospitals
+    application.state.traffic_provider = traffic_provider
     application.mount("/static", StaticFiles(directory=WEB_FOLDER / "static"), name="static")
+
+    def refresh_traffic_graph(force=False):
+        """Fetch through the provider cache and apply only exact OSM way matches."""
+        provider = application.state.traffic_provider
+        feed = provider.fetch(force=force)
+        if feed is None:
+            if provider.configured and application.state.traffic_summary.get("mapped_edge_count", 0):
+                cleared = apply_live_observations(
+                    application.state.graph,
+                    {"source": "traffic feed unavailable", "observations": []},
+                )
+                cleared["changed"] = True
+                application.state.traffic_summary = cleared
+                application.state.network_geojson = _feature_collection(application.state.graph)
+                application.state.network_geojson_json = json.dumps(
+                    application.state.network_geojson, separators=(",", ":")
+                ).encode("utf-8")
+                cleared["map_updated"] = True
+            else:
+                application.state.traffic_summary["map_updated"] = False
+            return application.state.traffic_summary
+
+        previous_observation = application.state.traffic_summary.get("observed_at")
+        summary = apply_live_observations(application.state.graph, feed)
+        summary["provider"] = provider.source_name
+        summary["map_updated"] = bool(
+            summary.get("changed") or summary.get("observed_at") != previous_observation
+        )
+        application.state.traffic_summary = summary
+        if summary["map_updated"]:
+            application.state.network_geojson = _feature_collection(application.state.graph)
+            application.state.network_geojson_json = json.dumps(
+                application.state.network_geojson, separators=(",", ":")
+            ).encode("utf-8")
+        return summary
 
     @application.get("/", include_in_schema=False)
     def dashboard():
@@ -213,7 +278,7 @@ def create_app(graph=None, hospitals=None):
     @application.get("/api/health")
     def health():
         road_graph = application.state.graph
-        summary = graph_summary(road_graph)
+        summary = application.state.graph_summary
         start_node = int(road_graph.graph["demo_start_node"])
         emergency_node = int(road_graph.graph["demo_destination_node"])
         start_point = road_graph.nodes[start_node]
@@ -230,14 +295,17 @@ def create_app(graph=None, hospitals=None):
             "default_emergency_node": emergency_node,
             "default_emergency_latitude": float(emergency_point["y"]),
             "default_emergency_longitude": float(emergency_point["x"]),
-            "traffic_source": "OSM free-flow estimate; current traffic unavailable",
-            "last_traffic_observation": None,
+            "traffic_source": "live observations" if application.state.traffic_summary.get("mapped_edge_count") else "OSM free-flow estimate; current traffic unavailable",
+            "last_traffic_observation": application.state.traffic_summary.get("observed_at"),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 
     @application.get("/api/map/network")
     def map_network():
-        return application.state.network_geojson
+        return Response(
+            content=application.state.network_geojson_json,
+            media_type="application/geo+json",
+        )
 
     @application.post("/api/map/snap")
     def snap_point(point: MapPoint):
@@ -280,15 +348,24 @@ def create_app(graph=None, hospitals=None):
 
     @application.get("/api/traffic")
     def traffic_status():
-        live = real_time_status()
+        summary = application.state.traffic_summary
+        provider = application.state.traffic_provider.status()
+        live = real_time_status(provider, summary)
+        counts = summary.get("condition_counts", {})
         return {
-            "current_source": "unavailable",
-            "current_label": "No live traffic feed",
-            "map_road_statuses": "unknown",
-            "road_level_observations": 0,
-            "congested_roads_known": 0,
-            "blocked_roads_known": 0,
-            "last_update": None,
+            "current_source": "real_time" if live["available"] else "unavailable",
+            "current_label": f"Live observations · {live['provider']}" if live["available"] else "No live traffic feed",
+            "map_road_statuses": "partially observed" if live["available"] else "unknown",
+            "road_level_observations": live["road_level_observations"],
+            "mapped_edges": live["mapped_edges"],
+            "congested_roads_known": counts.get("congested", 0) + counts.get("heavy", 0),
+            "blocked_roads_known": counts.get("blocked", 0),
+            "last_update": live["last_update"],
+            "incidents": live["incidents"],
+            "skipped_osm_way_ids": live["skipped_osm_way_ids"],
+            "error": live["error"],
+            "reason": live["reason"],
+            "changed": summary.get("changed", False),
             "sources": {
                 "osm_free_flow": {
                     "available": True,
@@ -306,7 +383,10 @@ def create_app(graph=None, hospitals=None):
                     "scope": "historical congestion multiplier; not a live observation",
                     "is_live": False,
                 },
-                "real_time": live,
+                "real_time": {
+                    **live,
+                    "setup": "Set GULBERG_TRAFFIC_FEED_URL only for an authorized JSON provider that reports exact OpenStreetMap way IDs.",
+                },
                 "simulated": {
                     "available": False,
                     "scope": "tests only; no simulated values are drawn as actual traffic",
@@ -315,10 +395,13 @@ def create_app(graph=None, hospitals=None):
             },
         }
 
-    def dispatch(request: DispatchRequest, recalculating=False):
+    def dispatch(request: DispatchRequest, recalculating=False, update_feed=True):
         road_graph = application.state.graph
         positions = application.state.positions
         hospitals_list = application.state.hospitals
+        traffic_update = application.state.traffic_summary
+        if update_feed:
+            traffic_update = refresh_traffic_graph()
         if request.start_node not in road_graph or request.emergency_node not in road_graph:
             raise HTTPException(status_code=400, detail="Start or emergency intersection is not on the cached map.")
 
@@ -327,6 +410,7 @@ def create_app(graph=None, hospitals=None):
         )
         if not response_leg["path"]:
             application.state.current_dispatch = None
+            application.state.current_dispatch_request = None
             return {
                 "success": False,
                 "message": response_leg["message"],
@@ -336,6 +420,7 @@ def create_app(graph=None, hospitals=None):
                 "hospital_route": None,
                 "hospital_options": [],
                 "alternatives": [],
+                "map_updated": bool(traffic_update.get("map_updated")),
             }
 
         options = fastest_reachable_hospital(
@@ -420,9 +505,15 @@ def create_app(graph=None, hospitals=None):
             ],
             "alternatives": alt_payload,
             "route_changed": route_changed,
+            "map_updated": bool(traffic_update.get("map_updated")),
             "traffic_source": "free-flow OSM speed estimate; no live road observations",
+            "traffic": real_time_status(application.state.traffic_provider.status(), application.state.traffic_summary),
         }
+        if application.state.traffic_summary.get("mapped_edge_count"):
+            result["traffic_source"] = f"live observations from {application.state.traffic_summary.get('source')} plus OSM free-flow estimates on unobserved roads"
+            result["message"] = "Route calculated and verified with UCS using the latest mapped traffic observations."
         application.state.current_dispatch = result
+        application.state.current_dispatch_request = request.model_dump()
         return result
 
     @application.post("/api/dispatch")
@@ -432,6 +523,29 @@ def create_app(graph=None, hospitals=None):
     @application.post("/api/route/recalculate")
     def recalculate_endpoint(request: DispatchRequest):
         return dispatch(request, recalculating=True)
+
+    @application.post("/api/traffic/refresh")
+    def refresh_traffic_endpoint():
+        old_route = application.state.current_dispatch
+        summary = refresh_traffic_graph(force=True)
+        route_result = None
+        if summary.get("changed") and application.state.current_dispatch_request:
+            request = DispatchRequest(**application.state.current_dispatch_request)
+            route_result = dispatch(request, recalculating=True, update_feed=False)
+        provider = application.state.traffic_provider.status()
+        live = real_time_status(provider, summary)
+        return {
+            "traffic": live,
+            "route_recalculated": route_result is not None,
+            "route_changed": route_result.get("route_changed") if route_result else None,
+            "map_updated": bool(summary.get("map_updated")),
+            "route": route_result,
+            "message": (
+                "Traffic conditions changed; the active route was recalculated."
+                if route_result is not None
+                else "Traffic refresh completed. No routable road-weight change was found."
+            ),
+        }
 
     @application.get("/api/analytics")
     def analytics():
@@ -484,10 +598,10 @@ def create_app(graph=None, hospitals=None):
                 "note": "Historical zone-pair estimates, not current traffic or road-level observations.",
             }
         except Exception as error:
+            LOGGER.warning("Historical analytics unavailable (%s).", type(error).__name__)
             result["historical"] = {
                 "available": False,
                 "note": "Historical dataset could not be loaded.",
-                "error": str(error),
             }
 
         if METRICS_PATH.exists():

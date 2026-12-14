@@ -34,12 +34,21 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("Gulberg response map", page.text)
         self.assertEqual(script.status_code, 200)
         self.assertIn("/api/dispatch", script.text)
+        self.assertIn("L.canvas", script.text)
+        self.assertIn("result.map_updated", script.text)
+        styles = self.client.get("/static/styles.css")
+        self.assertIn(".dispatch-section { display:block; }", styles.text)
 
     def test_health_map_and_intersection_features_use_cached_osm_graph(self):
         self.assertEqual(self.health["status"], "ok")
         self.assertEqual(self.health["graph_nodes"], self.graph.number_of_nodes())
         self.assertEqual(self.health["road_segments"], 5876)
-        geojson = self.client.get("/api/map/network").json()
+        response = self.client.get(
+            "/api/map/network", headers={"Accept-Encoding": "gzip"}
+        )
+        self.assertEqual(response.headers["content-type"], "application/geo+json")
+        self.assertEqual(response.headers.get("content-encoding"), "gzip")
+        geojson = response.json()
         line_count = sum(feature["geometry"]["type"] == "LineString" for feature in geojson["features"])
         point_count = sum(feature["properties"].get("feature_type") == "intersection" for feature in geojson["features"])
         self.assertEqual(line_count, self.health["road_segments"])
@@ -76,6 +85,18 @@ class WebDashboardTests(unittest.TestCase):
         })
         self.assertEqual(outside.status_code, 400)
 
+    def test_default_ambulance_and_emergency_markers_snap_to_their_intersections(self):
+        for node_key, latitude_key, longitude_key in (
+            ("default_start_node", "default_start_latitude", "default_start_longitude"),
+            ("default_emergency_node", "default_emergency_latitude", "default_emergency_longitude"),
+        ):
+            response = self.client.post("/api/map/snap", json={
+                "latitude": self.health[latitude_key],
+                "longitude": self.health[longitude_key],
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["node"], self.health[node_key])
+
     def test_dispatch_uses_astar_ucs_hospitals_and_alternatives_then_recalculates(self):
         payload = {
             "start_node": self.health["default_start_node"],
@@ -91,6 +112,14 @@ class WebDashboardTests(unittest.TestCase):
         self.assertGreater(result["response_route"]["distance_km"], 0)
         self.assertIsNotNone(result["recommended_hospital"])
         self.assertGreaterEqual(len(result["alternatives"]), 1)
+        alternative_times = [
+            item["travel_time_min"] for item in result["alternatives"]
+        ]
+        self.assertEqual(alternative_times, sorted(alternative_times))
+        self.assertTrue(all(
+            travel_time >= result["response_route"]["travel_time_min"]
+            for travel_time in alternative_times
+        ))
 
         recalculated = self.client.post("/api/route/recalculate", json=payload)
         self.assertEqual(recalculated.status_code, 200, recalculated.text)

@@ -1,8 +1,12 @@
 # Intelligent Emergency Route Planning System
 
+**Academic prototype for time-aware emergency routing on the mapped Gulberg, Lahore road network.**
+
+[Final academic report](docs/FINAL_PROJECT_REPORT.md) · [Viva preparation (58 questions)](docs/VIVA_PREPARATION.md) · [System validation](docs/SYSTEM_VALIDATION.md) · [Phase 6 measurements and screenshots](reports/Phase6_Performance.md)
+
 A beginner-friendly emergency routing project. The project includes a real, directed OpenStreetMap drive graph around Liberty Market in Gulberg, Lahore, a FastAPI-backed web dispatch dashboard, and separate algorithm demonstrations. Dispatch chooses an estimated free-flow travel-time route using A*, checks it with UCS, and displays actual road geometry. The original synthetic city, Tkinter dashboard, and BFS teaching/comparison functions are preserved separately.
 
-> **Scope:** This is a university project, not an operational emergency dispatch product. Roads and topology in the primary map come from OpenStreetMap, but travel times are free-flow estimates. There is no live traffic service, GPS feed, incident feed, or verified hospital availability.
+> **Scope:** This is a university project, not an operational emergency dispatch product. Roads and topology in the primary map come from OpenStreetMap, and travel times use free-flow estimates unless an authorized live feed is configured. No live feed, GPS feed, incident feed, or verified hospital availability is currently available.
 
 ## Phase 1: real Gulberg road network
 
@@ -115,7 +119,7 @@ The dashboard in `src/web_dashboard.py` serves a responsive HTML/CSS/JavaScript 
 
 The two hospital facilities currently found inside the cached road coverage are Amanat Eye Hospital and United Christian Hospital. Their OSM features are cached locally at `data/processed/gulberg_hospitals.json`; the first run without that cache geocodes the named OSM places through Nominatim. Routes end at each facility's nearest mapped road node (18 m and 73 m away in this cache); the final access distance is not routed. Facility capacity and availability remain unknown.
 
-Roads are displayed in neutral gray because no verified road-level traffic observations are connected. Historical zone data and the historical ML model appear only in separate analytics cards. The refresh button checks source status and recalculates the selected route over the existing cached weights; because no live provider is available, it cannot update road weights or report a live route change. OSM tile attribution is shown on the map. This local prototype uses the public OpenStreetMap tile endpoint and should follow its [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) if usage changes.
+Roads are displayed in neutral gray when no verified road-level observations are connected. Historical zone data and the historical ML model appear only in separate analytics cards. Phase 4 adds an optional authorized-feed adapter; when configured, the refresh button can update exact OSM-way matches and recalculate the selected route. No live provider is currently available, so the dashboard reports traffic as unavailable and uses baseline estimates. OSM tile attribution is shown on the map. This local prototype uses the public OpenStreetMap tile endpoint and should follow its [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) if usage changes.
 
 Start the dashboard from the project root in PowerShell:
 
@@ -126,6 +130,62 @@ python .\src\web_dashboard.py
 Then open `http://127.0.0.1:8000`. FastAPI's local endpoint reference is at `http://127.0.0.1:8000/docs`. Available endpoints include `/api/health`, `/api/map/network`, `/api/map/snap`, `/api/hospitals`, `/api/traffic`, `/api/dispatch`, `/api/route/recalculate`, and `/api/analytics`.
 
 The dashboard screenshot is saved at [screenshots/gulberg-dispatch-dashboard.png](screenshots/gulberg-dispatch-dashboard.png).
+
+## Phase 4: live traffic feed integration
+
+The provider investigation did not find a public, authorized, road-level live feed for Gulberg with an OSM road identifier. PSCA and Lahore Traffic Police/Rasta describe operational or app-facing traffic information, but their public material does not expose an API contract for this project. Punjab's annual road traffic counts are historical volume data, not live speed or incident observations. Google Routes traffic-aware data has billing requirements and terms restricting its use with the dashboard's OpenStreetMap map. See [the Phase 4 investigation](reports/Phase4_Live_Traffic_Integration.md) for source-by-source findings and links.
+
+`src/services/traffic_providers.py` implements a disabled-by-default JSON provider adapter. No provider is configured, no API key is needed for the application, and live road update count remains zero until an authorized feed with an exact OSM way ID or approved crosswalk is supplied. The dashboard labels traffic unavailable in the meantime and routes using OSMnx free-flow estimates. Historical and ML data remain separate.
+
+For an authorized HTTPS feed that follows the schema in the Phase 4 report, set process environment variables before starting the app (do not paste credentials into source files):
+
+```powershell
+$env:GULBERG_TRAFFIC_FEED_URL = "https://provider.example/authorized-gulberg-feed"
+$env:GULBERG_TRAFFIC_FEED_TOKEN = "<provider-issued-token-if-required>"
+$env:GULBERG_TRAFFIC_PROVIDER = "Provider name"
+$env:GULBERG_TRAFFIC_FEED_TIMEOUT_SECONDS = "8"
+$env:GULBERG_TRAFFIC_FEED_CACHE_SECONDS = "60"
+python .\src\web_dashboard.py
+```
+
+`.env.example` documents these optional settings; PowerShell environment variables must be set in the same terminal before starting the app.
+
+The adapter validates timezone-aware timestamps (maximum age 10 minutes), positive speed/time values, provider identity, and verified closures. It matches OSM way IDs exactly and ignores unmatched observations. Numeric observed speeds or edge travel times change route cost; a category-only congestion observation colors a road but does not invent a delay value. Verified blockages are excluded from A*/UCS. Original edge distances and OSM free-flow weights remain available for comparison. Requests are cached for 60 seconds, and the dashboard refreshes every 60 seconds only after a live source has been successfully mapped. Manual refresh is always available.
+
+Current live state: **no provider configured; zero real Gulberg roads updated**. Test feed records are generated in memory only and are not represented as real traffic.
+
+## Data sources and information labels
+
+The interface and reports distinguish these information types:
+
+- **Actual mapped data:** road geometry, direction, coordinates, and mapped hospital locations from OpenStreetMap. This is real map data, but can be incomplete or outdated.
+- **Historical data:** records from `HaajraMumtaz/LahoreTrafficData` and local Kaggle datasets. These support offline analysis only where fields permit. Zone-level records are not assigned to individual OSM edges.
+- **Predicted data:** optional model estimates from historical records. Predictions are neither observations nor current road conditions.
+- **Simulated data:** manually applied congestion/blockage scenarios, clearly identified for demonstrations and tests.
+- **Live traffic observations:** none are connected in the validated setup. The optional feed adapter requires an authorized provider and exact OSM way matching; absent data is shown as unavailable.
+
+Original Kaggle files are local-only, excluded from Git, and not changed by the project. Review each source's license and redistribution terms before sharing a local copy. The app does not require these files for the real OSM route demo. The Hugging Face dataset is downloaded and cached by its loader; first access needs internet. It is zone-level data and is not used as road-level traffic.
+
+## Architecture and folder structure
+
+```text
+src/
+  astar.py, ucs.py, bfs.py      # Separate readable search implementations
+  route_planning.py             # Dispatch, UCS verification, hospitals, alternatives
+  data/road_network.py          # OSMnx graph acquisition and GraphML cache
+  data/historical_traffic.py    # Historical zone dataset analysis
+  data/traffic_prediction.py    # Optional historical ML experiment
+  services/                     # Traffic provider adapter and source labeling
+  web_dashboard.py              # FastAPI application and API endpoints
+  web/                          # HTML, CSS, JavaScript, Leaflet map
+tests/                          # unittest coverage
+docs/                           # Academic report, viva, system validation
+reports/                        # Source investigations and performance results
+screenshots/                    # Dashboard captures
+data/                           # Local road graph and source data (not published)
+```
+
+Request flow: browser map and form → FastAPI endpoint → route-planning module → directed OSMnx/NetworkX graph → A* result independently cost-checked with UCS → JSON response rendered by the browser.
 
 ## Technologies
 
@@ -153,6 +213,8 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
+The application does not load `.env` automatically. `.env.example` documents optional variables; set them in the PowerShell session before launching, or use a local `.env` only with a separately configured loader. Never commit credentials.
+
 If activation is blocked by the PowerShell execution policy, install and run through the virtual environment interpreter directly:
 
 ```powershell
@@ -168,6 +230,14 @@ python .\src\web_dashboard.py
 ```
 
 Open `http://127.0.0.1:8000` in a browser. The dashboard uses OSMnx free-flow speed estimates, not current traffic.
+
+Equivalent explicit server command:
+
+```powershell
+python -m uvicorn web_dashboard:app --app-dir src --host 127.0.0.1 --port 8000
+```
+
+See the [Phase 6 performance report](reports/Phase6_Performance.md) for optimization timings, current limitations, and desktop/narrow viewport screenshots.
 
 Run the command-line route demonstration separately:
 
@@ -217,9 +287,15 @@ Run the project checks with:
 python -m unittest discover -s tests -v
 ```
 
+Final validation on 14 December 2026: **55 tests passed in 85.220 seconds**. `node --check src/web/static/app.js`, `python -m compileall -q src`, and `python -m pip check` also passed. See [system validation](docs/SYSTEM_VALIDATION.md) and [performance report](reports/Phase6_Performance.md) for scope, measurements, and caveats.
+
 ## Screenshots
 
 ![Gulberg emergency dispatch dashboard](screenshots/gulberg-dispatch-dashboard.png)
+
+![Desktop dashboard after Phase 6](screenshots/phase6-dashboard-desktop.jpg)
+
+![Narrow dashboard viewport after Phase 6](screenshots/phase6-dashboard-mobile.jpg)
 
 ## Project files
 
@@ -244,5 +320,40 @@ python -m unittest discover -s tests -v
 - `src/ambulance_simulation.py`: step-by-step ambulance simulation.
 - `reports/Intelligent_Route_Planning_Project_Report.docx`: the existing university report and viva questions.
 - `requirements.txt`: external Python packages.
+
+## Known limitations
+
+- No verified live road-level traffic provider is configured; current ETA is based on estimated free-flow road times.
+- OSM speed tags are missing for most edges; OSMnx estimates are not posted limits.
+- Historical zone traffic and model predictions cannot be mapped to individual road segments with current identifiers.
+- Hospital capacity and operational availability are unknown; mapped locations are not confirmation of current service.
+- The prototype does not ingest ambulance GPS, provide certified dispatch, or replace emergency-service judgment.
+- The map tiles need an internet connection and must be used under the OpenStreetMap [tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+
+## GitHub preparation
+
+`.gitignore` excludes `.env`, virtual environments, datasets/CSV files, downloaded maps and caches, model artifacts, generated outputs, and IDE files. No API keys are required for normal operation. Before publishing, inspect `git status --short` and `git diff --cached`, ensure no local data or credentials are staged, and verify each dataset's license. The connected Git remote currently points to `https://github.com/SaimRehman010/intelligent-route-planning-emergency-vehicles.git`; the requested publication name `Intelligent-Emergency-Route-Planning` differs. Confirm the destination repository belongs to this project before changing a remote or publishing. No push has been performed.
+
+After confirming the GitHub repository is the intended one, review and commit locally:
+
+```powershell
+git status --short
+git diff --check
+git add .gitignore .gitattributes .env.example README.md requirements.txt src tests docs reports screenshots
+git status --short
+git diff --cached --stat
+git diff --cached
+git commit -m "Prepare emergency route planning project for academic release"
+git remote -v
+```
+
+Only after verifying the target remote, push the branch:
+
+```powershell
+git branch --show-current
+git push -u origin HEAD
+```
+
+If creating the specifically named public repository is intended and it does not already exist, check first with `gh repo view SaimRehman010/Intelligent-Emergency-Route-Planning`. Create it only after confirming it is not an unrelated repository; then set the intended remote and push. Do not publish cached data, local datasets, private credentials, or large model files.
 
 CSV files, downloaded graph/cache files, backups, virtual environments, bytecode, local model outputs, and IDE-specific files are ignored by Git. The first OSM graph download needs internet access; a cached run does not require it. No paid API or API key is used.

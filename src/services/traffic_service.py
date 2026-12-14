@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import joblib
+from functools import lru_cache
 
 from data.historical_traffic import summarize_historical_traffic
 from data.traffic_prediction import MODEL_PATH, predict_multiplier
@@ -84,7 +85,7 @@ def predict_zone_context(features, model_path=MODEL_PATH):
             f"Historical model not found at {model_path}; run "
             "python -m data.traffic_prediction first."
         )
-    bundle = joblib.load(model_path)
+    bundle = _load_model_bundle(str(Path(model_path).resolve()), Path(model_path).stat().st_mtime_ns)
     value = predict_multiplier(bundle, features)
     return make_traffic_record(
         value,
@@ -98,19 +99,45 @@ def predict_zone_context(features, model_path=MODEL_PATH):
     )
 
 
-def real_time_status():
-    """Describe whether an authenticated live-data provider is configured."""
+def real_time_status(provider=None, applied=None):
+    """Describe the configured feed and the last validated road-edge update."""
+    provider = provider or {}
+    applied = applied or {}
+    available = bool(
+        provider.get("configured")
+        and provider.get("last_success")
+        and applied.get("mapped_edge_count", 0) > 0
+    )
+    reason = None
+    if not provider.get("configured"):
+        reason = (
+            "No authorized road-level feed is configured. Lahore Traffic Police's "
+            "Rasta app publishes advisories for users but no public developer feed "
+            "was found. Historical datasets remain separate from road weights."
+        )
+    elif not provider.get("last_success"):
+        reason = provider.get("error") or "The configured provider has not returned a valid feed."
+    elif applied.get("mapped_edge_count", 0) == 0:
+        reason = "The feed returned no observations that match this OSM road graph."
     return {
         "source": "real_time",
-        "available": False,
-        "provider": None,
-        "reason": (
-            "No provider is configured. PSCA does not publish a public developer "
-            "traffic API in the inspected material. Google Routes traffic-aware "
-            "requests need credentials and billing; no credentials were supplied. "
-            "TomTom and HERE published coverage lists do not include Pakistan."
-        ),
+        "available": available,
+        "provider": provider.get("provider"),
+        "last_update": applied.get("observed_at") or provider.get("last_success"),
+        "road_level_observations": applied.get("observation_count", 0),
+        "mapped_edges": applied.get("mapped_edge_count", 0),
+        "condition_counts": applied.get("condition_counts", {}),
+        "incidents": applied.get("incidents", []),
+        "skipped_osm_way_ids": applied.get("skipped_osm_way_ids", []),
+        "error": provider.get("error"),
+        "reason": reason,
     }
+
+
+@lru_cache(maxsize=3)
+def _load_model_bundle(model_path, modified_ns):
+    """Cache a local model in memory until its file is replaced."""
+    return joblib.load(model_path)
 
 
 def simulated_value(multiplier, label="manual test value"):

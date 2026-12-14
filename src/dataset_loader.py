@@ -2,6 +2,7 @@
 
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -38,7 +39,7 @@ def load_lahore_traffic_data(cache_dir=DEFAULT_CACHE):
     The Hugging Face Datasets cache is stored under the project directory so
     subsequent runs can reuse it. The cached data is excluded from Git.
     """
-    cache_path = Path(cache_dir)
+    cache_path = Path(cache_dir).resolve()
     cache_path.mkdir(parents=True, exist_ok=True)
     # Hugging Face Hub keeps downloaded source files separately from the
     # processed Datasets cache. Put both caches under the project folder.
@@ -46,13 +47,19 @@ def load_lahore_traffic_data(cache_dir=DEFAULT_CACHE):
     os.environ["HF_HUB_CACHE"] = str(cache_path / "hub")
     os.environ["HF_DATASETS_CACHE"] = str(cache_path / "datasets")
 
+    return _load_lahore_traffic_data(str(cache_path)).copy(deep=True)
+
+
+@lru_cache(maxsize=3)
+def _load_lahore_traffic_data(cache_path):
+    """Load/clean each local HF cache once per process."""
     try:
         from datasets import load_dataset
     except ImportError as error:
         raise ImportError(
             "Install project dependencies first: python -m pip install -r requirements.txt"
         ) from error
-    dataset = load_dataset(DATASET_ID, cache_dir=str(cache_path))
+    dataset = load_dataset(DATASET_ID, cache_dir=cache_path)
     if "train" not in dataset:
         raise ValueError(f"Dataset {DATASET_ID} has no 'train' split.")
 

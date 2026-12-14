@@ -21,10 +21,20 @@ def open_edge_options(road_graph, start, end):
 
 def best_open_edge(road_graph, start, end, weight="travel_time"):
     """Choose the lowest-cost unblocked edge between two adjacent nodes."""
-    options = open_edge_options(road_graph, start, end)
-    if not options:
+    edge_data = road_graph.get_edge_data(start, end)
+    if edge_data is None:
         return None
-    return min(options, key=lambda data: float(data.get(weight, float("inf"))))
+    options = edge_data.values() if road_graph.is_multigraph() else (edge_data,)
+    best = None
+    best_cost = float("inf")
+    for data in options:
+        if data.get("condition", "normal") == "blocked" or data.get("blocked", False):
+            continue
+        cost = float(data.get(weight, float("inf")))
+        if cost < best_cost:
+            best = data
+            best_cost = cost
+    return best
 
 
 def iter_edges(road_graph):

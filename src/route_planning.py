@@ -1,7 +1,11 @@
 """A* dispatch planning, UCS verification, hospital choice, and alternatives."""
 
-from astar import a_star_search, heuristic_is_admissible
-from graph_utils import best_open_edge, set_edge_pair_condition
+import math
+
+import networkx as nx
+
+from astar import a_star_search, build_heuristic
+from graph_utils import best_open_edge
 from ucs import uniform_cost_search
 
 
@@ -46,9 +50,10 @@ def plan_leg(road_graph, positions, start, destination):
             "algorithm": "A* Search", "message": "Location is not on the city map.",
         }
 
-    if heuristic_is_admissible(road_graph, positions):
+    heuristic_context = build_heuristic(road_graph, positions, [destination])
+    if heuristic_context[0]:
         path, _, expanded, astar_cost = a_star_search(
-            road_graph, positions, start, [destination]
+            road_graph, positions, start, [destination], heuristic_context
         )
         algorithm = "A* Search"
     else:
@@ -99,23 +104,50 @@ def fastest_reachable_hospital(road_graph, positions, origin, hospitals):
 
 
 def alternative_routes(road_graph, positions, start, destination, main_path, limit=2):
-    """Find simple alternative routes by temporarily closing each main-route road."""
+    """Return the next fastest distinct simple routes in travel-time order."""
     alternatives = []
     seen_paths = {tuple(main_path)}
+    if limit <= 0 or start not in road_graph or destination not in road_graph:
+        return alternatives
 
-    for first, second in zip(main_path, main_path[1:]):
-        changed_graph = road_graph.copy()
-        set_edge_pair_condition(changed_graph, first, second, "blocked")
-        candidate = plan_leg(changed_graph, positions, start, destination)
-        key = tuple(candidate["path"])
+    # NetworkX's k-shortest-path helper accepts a simple directed graph. Fold
+    # each set of parallel road edges to its cheapest currently open member.
+    route_graph = nx.DiGraph()
+    route_graph.add_nodes_from(road_graph.nodes)
+    for first, second in road_graph.edges():
+        edge = best_open_edge(road_graph, first, second)
+        if edge is None:
+            continue
+        travel_time = float(edge["travel_time"])
+        if math.isfinite(travel_time) and travel_time >= 0:
+            route_graph.add_edge(first, second, travel_time=travel_time)
 
-        if candidate["path"] and key not in seen_paths:
-            candidate["path_label"] = " -> ".join(str(node) for node in candidate["path"])
+    try:
+        candidate_paths = nx.shortest_simple_paths(
+            route_graph, start, destination, weight="travel_time"
+        )
+        for path in candidate_paths:
+            key = tuple(path)
+            if key in seen_paths:
+                continue
             seen_paths.add(key)
-            alternatives.append(candidate)
-
-    alternatives.sort(key=lambda item: (item["travel_time"], item["distance_km"]))
-    return alternatives[:limit]
+            travel_time = route_time(road_graph, path)
+            alternatives.append({
+                "path": path,
+                "travel_time": travel_time,
+                "distance_km": route_distance(road_graph, path),
+                # This k-shortest-path generator does not expose an expansion
+                # count; the UI does not present one for alternatives.
+                "expanded_nodes": None,
+                "verified": True,
+                "algorithm": "UCS Search",
+                "path_label": " -> ".join(str(node) for node in path),
+            })
+            if len(alternatives) >= limit:
+                break
+    except (nx.NetworkXNoPath, nx.NodeNotFound):
+        return []
+    return alternatives
 
 
 def plan_emergency_route(road_graph, positions, start, emergency, hospitals):

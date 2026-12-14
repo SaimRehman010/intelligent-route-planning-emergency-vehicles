@@ -40,9 +40,10 @@
 
       <section class="side-section traffic-side" id="traffic-panel">
         <span class="eyebrow">TRAFFIC INFORMATION</span>
-        <div class="traffic-state"><span class="status-dot status-muted"></span><div><strong>No live traffic feed</strong><small>Road conditions are unknown</small></div></div>
-        <div class="source-chip">OSM free-flow estimates</div>
-        <div class="traffic-note">Historical zone data and model estimates are shown separately. Neither is applied to individual roads.</div>
+        <div class="traffic-state"><span id="traffic-status-dot" class="status-dot status-muted"></span><div><strong id="traffic-headline">No live traffic feed</strong><small id="traffic-detail-label">Road conditions are unknown</small></div></div>
+        <div id="traffic-source-chip" class="source-chip">OSM free-flow estimates</div>
+        <div id="traffic-note" class="traffic-note">Historical zone data and model estimates are separate; they are not applied to individual roads.</div>
+        <div id="incident-list" class="incident-list"><span class="muted">No verified incidents available.</span></div>
       </section>
 
       <section class="side-section hospital-side">
@@ -72,9 +73,9 @@
         <section class="stat-grid" aria-label="Map and traffic summary">
           <article class="stat-card"><div class="stat-icon blue">⌘</div><div><small>INTERSECTIONS</small><strong id="stat-intersections">—</strong><span>Mapped driving network</span></div></article>
           <article class="stat-card"><div class="stat-icon slate">⌁</div><div><small>ROAD SEGMENTS</small><strong id="stat-roads">—</strong><span>Physical OSM connections</span></div></article>
-          <article class="stat-card"><div class="stat-icon amber">◉</div><div><small>TRAFFIC OBSERVATIONS</small><strong id="stat-observations">0</strong><span>Road-level live data</span></div></article>
-          <article class="stat-card"><div class="stat-icon amber">⌁</div><div><small>CONGESTED ROADS</small><strong id="stat-congested">0 known</strong><span>No feed; other roads unknown</span></div></article>
-          <article class="stat-card"><div class="stat-icon slate">⊘</div><div><small>BLOCKED ROADS</small><strong id="stat-blocked">0 known</strong><span>Closure data unavailable</span></div></article>
+          <article class="stat-card"><div class="stat-icon amber">◉</div><div><small>TRAFFIC OBSERVATIONS</small><strong id="stat-observations">0</strong><span id="stat-observation-detail">Road-level live data</span></div></article>
+          <article class="stat-card"><div class="stat-icon amber">⌁</div><div><small>CONGESTED ROADS</small><strong id="stat-congested">0 known</strong><span id="stat-congested-detail">No feed; other roads unknown</span></div></article>
+          <article class="stat-card"><div class="stat-icon slate">⊘</div><div><small>BLOCKED ROADS</small><strong id="stat-blocked">0 known</strong><span id="stat-blocked-detail">Closure data unavailable</span></div></article>
           <article class="stat-card"><div class="stat-icon green">✚</div><div><small>ACTIVE DISPATCH</small><strong id="stat-dispatches">0</strong><span id="dispatch-stat-label">No active route</span></div></article>
         </section>
 
@@ -85,7 +86,11 @@
           </div>
           <div id="map" aria-label="Map of Gulberg Lahore"></div>
           <div class="map-legend">
-            <span><i class="legend-line road-line"></i>Road (traffic unknown)</span>
+            <span><i class="legend-line road-normal"></i>Normal</span>
+            <span><i class="legend-line road-congested"></i>Congested</span>
+            <span><i class="legend-line road-heavy"></i>Heavy</span>
+            <span><i class="legend-line road-blocked"></i>Blocked</span>
+            <span><i class="legend-line road-unknown"></i>Unknown</span>
             <span><i class="legend-line route-line"></i>Recommended route</span>
             <span><i class="legend-line alt-line"></i>Alternative route</span>
             <span><i class="legend-marker ambulance-legend">A</i>Ambulance</span>
@@ -128,8 +133,8 @@
 
       <section class="detail-section traffic-detail">
         <div class="detail-section-heading"><strong>Traffic conditions</strong><span class="status-dot status-muted"></span></div>
-        <div class="traffic-unavailable"><span class="warning-icon">!</span><div><strong>Live data unavailable</strong><small>Displayed route times use OSM free-flow estimates.</small></div></div>
-        <div class="source-breakdown"><div><span>Historical zone data</span><b>Separate analysis</b></div><div><span>ML estimate</span><b>Historical model</b></div><div><span>Road observations</span><b>0 available</b></div></div>
+        <div id="traffic-condition-card" class="traffic-unavailable"><span class="warning-icon">!</span><div><strong>Live data unavailable</strong><small>Displayed route times use OSM free-flow estimates.</small></div></div>
+        <div class="source-breakdown"><div><span>Historical zone data</span><b>Separate analysis</b></div><div><span>ML estimate</span><b>Historical model</b></div><div><span>Road observations</span><b id="traffic-observation-summary">0 available</b></div><div><span>Last observation</span><b id="traffic-last-observation">Unavailable</b></div></div>
       </section>
 
       <div id="toast" class="toast" role="alert"></div>

@@ -1,6 +1,7 @@
 """Download, cache, and prepare the real OpenStreetMap drive network."""
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 import networkx as nx
@@ -181,18 +182,30 @@ def _restore_graph_types(graph):
     return graph
 
 
+@lru_cache(maxsize=3)
+def _read_cached_graph(path, modified_ns, file_size):
+    """Keep one unmodified GraphML template in memory for this file version."""
+    graph = ox.load_graphml(filepath=path)
+    needs_metadata_save = "osm_data_source" not in graph.graph
+    graph = _restore_graph_types(graph)
+    if needs_metadata_save:
+        ox.save_graphml(graph, filepath=path)
+    return graph
+
+
 def load_road_network(force_download=False, graph_file=GRAPH_FILE):
     """Load the local GraphML cache or fetch the network on first use."""
     _configure_osmnx()
     graph_file = Path(graph_file)
     if graph_file.exists() and not force_download:
-        graph = ox.load_graphml(filepath=graph_file)
-        needs_metadata_save = "osm_data_source" not in graph.graph
-        graph = _restore_graph_types(graph)
-        if needs_metadata_save:
-            ox.save_graphml(graph, filepath=graph_file)
-        return graph
+        file_stat = graph_file.stat()
+        template = _read_cached_graph(
+            str(graph_file.resolve()), file_stat.st_mtime_ns, file_stat.st_size
+        )
+        # Copy node/edge dictionaries so one caller cannot change the template.
+        return template.copy()
 
+    _read_cached_graph.cache_clear()
     graph = download_road_network()
     graph_file.parent.mkdir(parents=True, exist_ok=True)
     ox.save_graphml(graph, filepath=graph_file)

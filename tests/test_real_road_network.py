@@ -3,15 +3,22 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import networkx as nx
+import osmnx as ox
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from astar import a_star_search, heuristic_is_admissible
 from bfs import breadth_first_search
-from data.road_network import GRAPH_FILE, graph_summary, load_road_network
+from data.road_network import (
+    GRAPH_FILE,
+    _read_cached_graph,
+    graph_summary,
+    load_road_network,
+)
 from data.visualize_road_network import draw_road_network
 from graph_utils import graph_positions
 from road_conditions import set_road_condition
@@ -37,6 +44,20 @@ class RealRoadNetworkTests(unittest.TestCase):
         self.assertEqual(len(self.positions), self.graph.number_of_nodes())
         self.assertTrue(all(-180 <= lon <= 180 for lon, _ in self.positions.values()))
         self.assertTrue(all(-90 <= lat <= 90 for _, lat in self.positions.values()))
+
+    def test_graphml_template_is_cached_but_each_load_is_isolated(self):
+        _read_cached_graph.cache_clear()
+        with patch("data.road_network.ox.load_graphml", wraps=ox.load_graphml) as reader:
+            first = load_road_network()
+            second = load_road_network()
+        self.assertEqual(reader.call_count, 1)
+        first_edge = next(iter(first.edges(keys=True)))
+        second_edge = first_edge
+        first[first_edge[0]][first_edge[1]][first_edge[2]]["condition"] = "blocked"
+        self.assertEqual(
+            second[second_edge[0]][second_edge[1]][second_edge[2]]["condition"],
+            "normal",
+        )
 
     def test_all_roads_have_positive_distance_and_travel_cost(self):
         self.assertGreater(self.graph.number_of_edges(), 0)
