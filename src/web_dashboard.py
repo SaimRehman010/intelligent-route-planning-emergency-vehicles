@@ -1,9 +1,6 @@
 """FastAPI backend for the real Gulberg emergency dispatch dashboard."""
 
 import json
-import logging
-import statistics
-import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,31 +12,18 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from astar import a_star_search
-from bfs import breadth_first_search
-from data.historical_traffic import summarize_historical_traffic
 from data.places import load_hospitals
 from data.road_network import graph_summary, load_road_network
-from data.traffic_prediction import METRICS_PATH
-from dataset_loader import load_lahore_traffic_data
 from graph_utils import best_open_edge, graph_positions
-from route_planning import (
-    alternative_routes,
-    fastest_reachable_hospital,
-    plan_leg,
-    route_distance,
-    route_time,
-)
+from route_planning import plan_emergency_route, plan_leg, route_distance, route_time
 from services.traffic_providers import JsonTrafficFeedProvider, apply_live_observations
 from services.traffic_service import real_time_status
-from ucs import uniform_cost_search
 from data.visualize_road_network import _edge_coordinates
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_FOLDER = PROJECT_ROOT / "src" / "web"
 MAX_SNAP_DISTANCE_METERS = 500
-LOGGER = logging.getLogger(__name__)
 
 
 class MapPoint(BaseModel):
@@ -151,43 +135,16 @@ def _hospital_payload(hospital):
     }
 
 
-def _route_summary(graph, route, expanded=0, verified=False):
+def _route_summary(graph, route, expanded=0):
     return {
         "path": [int(node) for node in route],
         "coordinates": _path_coordinates(graph, route),
+        "start_node": int(route[0]) if route else None,
+        "destination_node": int(route[-1]) if route else None,
         "distance_km": route_distance(graph, route) if route else None,
         "travel_time_min": route_time(graph, route) if route else None,
         "expanded_nodes": int(expanded),
-        "ucs_verified": bool(verified),
     }
-
-
-def _algorithm_comparison(graph, positions, start, goal, repeats=7):
-    """Measure the shared searches on the real OSM graph and one identical trip."""
-    rows = []
-    algorithms = ["BFS", "UCS / Dijkstra", "A* Search"]
-    for algorithm in algorithms:
-        timings = []
-        route = []
-        expanded = 0
-        for _ in range(repeats):
-            before = time.perf_counter()
-            if algorithm == "BFS":
-                route, _, expanded = breadth_first_search(graph, start, [goal])
-            elif algorithm == "UCS / Dijkstra":
-                route, _, expanded, _ = uniform_cost_search(graph, start, [goal])
-            else:
-                route, _, expanded, _ = a_star_search(graph, positions, start, [goal])
-            timings.append((time.perf_counter() - before) * 1000)
-        rows.append({
-            "algorithm": algorithm,
-            "path_found": bool(route),
-            "travel_time_min": route_time(graph, route) if route else None,
-            "distance_km": route_distance(graph, route) if route else None,
-            "expanded_nodes": int(expanded),
-            "median_ms": round(statistics.median(timings), 3),
-        })
-    return rows
 
 
 def create_app(graph=None, hospitals=None, traffic_provider=None):
@@ -207,7 +164,6 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
         application.state.graph_summary = graph_summary(application.state.graph)
         application.state.current_dispatch = None
         application.state.current_dispatch_request = None
-        application.state.analytics_cache = None
         application.state.traffic_provider = application.state.traffic_provider or JsonTrafficFeedProvider()
         application.state.traffic_summary = {
             "source": None,
@@ -378,11 +334,6 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
                     "scope": "zone-pair records; no verified road-edge mapping",
                     "is_live": False,
                 },
-                "ml_prediction": {
-                    "available": (PROJECT_ROOT / "models" / "historical_traffic_congestion.joblib").exists(),
-                    "scope": "historical congestion multiplier; not a live observation",
-                    "is_live": False,
-                },
                 "real_time": {
                     **live,
                     "setup": "Set GULBERG_TRAFFIC_FEED_URL only for an authorized JSON provider that reports exact OpenStreetMap way IDs.",
@@ -405,9 +356,11 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
         if request.start_node not in road_graph or request.emergency_node not in road_graph:
             raise HTTPException(status_code=400, detail="Start or emergency intersection is not on the cached map.")
 
-        response_leg = plan_leg(
-            road_graph, positions, request.start_node, request.emergency_node
+        plan = plan_emergency_route(
+            road_graph, positions, request.start_node,
+            request.emergency_node, hospitals_list,
         )
+        response_leg = plan["response_leg"]
         if not response_leg["path"]:
             application.state.current_dispatch = None
             application.state.current_dispatch_request = None
@@ -419,25 +372,16 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
                 "recommended_hospital": None,
                 "hospital_route": None,
                 "hospital_options": [],
-                "alternatives": [],
                 "map_updated": bool(traffic_update.get("map_updated")),
             }
 
-        options = fastest_reachable_hospital(
-            road_graph,
-            positions,
-            request.emergency_node,
-            [item["access_node"] for item in hospitals_list],
-        )
-        hospital_by_node = {item["access_node"]: item for item in hospitals_list}
-        for option in options:
-            option["facility"] = hospital_by_node[option["hospital"]]
-
+        options = plan["hospital_options"]
         recommended = options[0] if options else None
         selected = recommended
         if request.hospital_id and request.hospital_id != "auto":
             selected = next(
-                (option for option in options if option["facility"]["id"] == request.hospital_id),
+                (option for option in options
+                 if option["hospital"]["id"] == request.hospital_id),
                 None,
             )
             if selected is None:
@@ -446,64 +390,53 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
                     detail="That hospital is not reachable from the emergency location.",
                 )
 
-        alternatives = alternative_routes(
-            road_graph,
-            positions,
-            request.start_node,
-            request.emergency_node,
-            response_leg["path"],
-            limit=2,
-        )
-        alt_payload = []
-        for item in alternatives:
-            alt_payload.append({
-                "coordinates": _path_coordinates(road_graph, item["path"]),
-                "distance_km": item["distance_km"],
-                "travel_time_min": item["travel_time"],
-                "path": [int(node) for node in item["path"]],
-            })
-
         old_route = application.state.current_dispatch
         old_key = tuple(old_route["response_route"]["path"]) if old_route else None
         current_key = tuple(response_leg["path"])
         route_changed = old_key != current_key if recalculating and old_key is not None else None
         arrival = datetime.now(timezone.utc) + timedelta(minutes=response_leg["travel_time"])
-        chosen_facility = selected["facility"] if selected else None
+        chosen_facility = selected["hospital"] if selected else None
         hospital_route = None
         if selected:
+            selected_leg = plan_leg(
+                road_graph, positions, request.emergency_node,
+                chosen_facility["access_node"],
+            )
+            if not selected_leg["path"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The selected hospital became unreachable; choose another hospital.",
+                )
             hospital_route = _route_summary(
                 road_graph,
-                selected["path"],
-                selected["expanded_nodes"],
-                selected["verified"],
+                selected_leg["path"],
+                selected_leg["expanded_nodes"],
             )
             hospital_route["hospital"] = _hospital_payload(chosen_facility)
 
         result = {
             "success": True,
-            "message": "Route calculated and verified with UCS. Traffic uses free-flow estimates; current congestion is unavailable.",
+            "message": "Both A* routes are calculated with the selected hospital access node.",
             "algorithm": response_leg["algorithm"],
             "response_route": _route_summary(
                 road_graph,
                 response_leg["path"],
                 response_leg["expanded_nodes"],
-                response_leg["verified"],
             ),
             "estimated_arrival_at": arrival.isoformat(),
             "ambulance_node": int(request.start_node),
             "emergency_node": int(request.emergency_node),
-            "recommended_hospital": _hospital_payload(recommended["facility"]) if recommended else None,
+            "recommended_hospital": _hospital_payload(recommended["hospital"]) if recommended else None,
             "selected_hospital": _hospital_payload(chosen_facility) if chosen_facility else None,
             "hospital_route": hospital_route,
             "hospital_options": [
                 {
-                    "hospital": _hospital_payload(option["facility"]),
+                    "hospital": _hospital_payload(option["hospital"]),
                     "travel_time_min": option["travel_time"],
                     "distance_km": option["distance_km"],
                 }
                 for option in options
             ],
-            "alternatives": alt_payload,
             "route_changed": route_changed,
             "map_updated": bool(traffic_update.get("map_updated")),
             "traffic_source": "free-flow OSM speed estimate; no live road observations",
@@ -511,7 +444,7 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
         }
         if application.state.traffic_summary.get("mapped_edge_count"):
             result["traffic_source"] = f"live observations from {application.state.traffic_summary.get('source')} plus OSM free-flow estimates on unobserved roads"
-            result["message"] = "Route calculated and verified with UCS using the latest mapped traffic observations."
+            result["message"] = "Both A* routes use the latest mapped traffic observations."
         application.state.current_dispatch = result
         application.state.current_dispatch_request = request.model_dump()
         return result
@@ -546,77 +479,6 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
                 else "Traffic refresh completed. No routable road-weight change was found."
             ),
         }
-
-    @application.get("/api/analytics")
-    def analytics():
-        if application.state.analytics_cache is not None:
-            return application.state.analytics_cache
-        road_graph = application.state.graph
-        start = int(road_graph.graph["demo_start_node"])
-        emergency = int(road_graph.graph["demo_destination_node"])
-        result = {
-            "scenario": {
-                "label": "Default real OSM map trip; current free-flow edge costs",
-                "start_node": start,
-                "emergency_node": emergency,
-                "timing_repeats": 7,
-            },
-            "algorithms": _algorithm_comparison(
-                road_graph, application.state.positions, start, emergency
-            ),
-            "historical": None,
-            "model_metrics": None,
-        }
-        try:
-            historical_data = load_lahore_traffic_data()
-            summary = summarize_historical_traffic(historical_data)
-            result["historical"] = {
-                "source": "HaajraMumtaz/LahoreTrafficData",
-                "zone_id": 9,
-                "zone_name": "Central Gulberg",
-                "records": summary["records"],
-                "dataset_records": summary["dataset_records"],
-                "share_percent": summary["share_percent"],
-                "time_slots": [
-                    {
-                        "name": str(row["time_slot"]),
-                        "records": int(row["records"]),
-                        "median_multiplier": float(row["median_congestion_multiplier"]),
-                        "median_estimated_minutes": float(row["median_estimated_travel_time_min"]),
-                    }
-                    for row in summary["time_slot"].reset_index().to_dict("records")
-                ],
-                "weekday_weekend": [
-                    {
-                        "name": str(index),
-                        "records": int(row["records"]),
-                        "median_multiplier": float(row["median_congestion_multiplier"]),
-                        "median_estimated_minutes": float(row["median_estimated_travel_time_min"]),
-                    }
-                    for index, row in summary["weekday_vs_weekend"].iterrows()
-                ],
-                "note": "Historical zone-pair estimates, not current traffic or road-level observations.",
-            }
-        except Exception as error:
-            LOGGER.warning("Historical analytics unavailable (%s).", type(error).__name__)
-            result["historical"] = {
-                "available": False,
-                "note": "Historical dataset could not be loaded.",
-            }
-
-        if METRICS_PATH.exists():
-            import json
-            try:
-                result["model_metrics"] = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                result["model_metrics"] = None
-        if result["model_metrics"] is None:
-            result["model_metrics"] = {
-                "available": False,
-                "note": "Run src/data/traffic_prediction.py to create a local historical model report.",
-            }
-        application.state.analytics_cache = result
-        return result
 
     return application
 

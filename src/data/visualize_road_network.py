@@ -18,17 +18,27 @@ def _edge_coordinates(graph, start, end, edge_data):
         except Exception:
             geometry = None
     if geometry is not None and hasattr(geometry, "coords"):
-        return list(geometry.coords)
+        coordinates = list(geometry.coords)
+        start_point = (float(graph.nodes[start]["x"]), float(graph.nodes[start]["y"]))
+        end_point = (float(graph.nodes[end]["x"]), float(graph.nodes[end]["y"]))
+        first_distance = (coordinates[0][0] - start_point[0]) ** 2 + (coordinates[0][1] - start_point[1]) ** 2
+        last_distance = (coordinates[-1][0] - end_point[0]) ** 2 + (coordinates[-1][1] - end_point[1]) ** 2
+        if first_distance > last_distance:
+            coordinates.reverse()
+        return coordinates
     return [
         (float(graph.nodes[start]["x"]), float(graph.nodes[start]["y"])),
         (float(graph.nodes[end]["x"]), float(graph.nodes[end]["y"])),
     ]
 
 
-def draw_road_network(graph, route=None, start=None, destination=None,
+def draw_road_network(graph, response_route=None, start=None, emergency=None,
+                      hospital_route=None, hospitals=None, selected_hospital=None,
                       save_path=None, show=True):
-    """Draw real OSM road geometry, intersections, markers, and route."""
-    route = route or []
+    """Draw OSM roads and both A* legs with their actual road geometry."""
+    response_route = response_route or []
+    hospital_route = hospital_route or []
+    hospitals = hospitals or []
     figure, axis = plt.subplots(figsize=(12, 10), facecolor="white")
 
     for first, second, _, data in graph.edges(keys=True, data=True):
@@ -43,18 +53,22 @@ def draw_road_network(graph, route=None, start=None, destination=None,
         label="OpenStreetMap intersections/nodes", zorder=2,
     )
 
-    for first, second in zip(route, route[1:]):
-        data = best_open_edge(graph, first, second)
-        if data is None:
-            continue
-        coordinates = _edge_coordinates(graph, first, second, data)
-        longitudes, latitudes = zip(*coordinates)
-        axis.plot(
-            longitudes, latitudes, color="#0868ac", linewidth=3.2,
-            solid_capstyle="round", zorder=4,
-        )
-    if len(route) > 1:
-        axis.plot([], [], color="#0868ac", linewidth=3.2, label="A* recommended route")
+    for route, color, label in (
+        (response_route, "#0868ac", "Ambulance to incident (A*)"),
+        (hospital_route, "#198754", "Incident to selected hospital (A*)"),
+    ):
+        for first, second in zip(route, route[1:]):
+            data = best_open_edge(graph, first, second)
+            if data is None:
+                continue
+            coordinates = _edge_coordinates(graph, first, second, data)
+            longitudes, latitudes = zip(*coordinates)
+            axis.plot(
+                longitudes, latitudes, color=color, linewidth=3.2,
+                solid_capstyle="round", zorder=4,
+            )
+        if len(route) > 1:
+            axis.plot([], [], color=color, linewidth=3.2, label=label)
 
     if start in graph:
         point = graph.nodes[start]
@@ -63,19 +77,33 @@ def draw_road_network(graph, route=None, start=None, destination=None,
             marker="s", color="#1774bd", edgecolor="white", linewidth=1.2,
             label="Ambulance start", zorder=6,
         )
-    if destination in graph:
-        point = graph.nodes[destination]
+    if emergency in graph:
+        point = graph.nodes[emergency]
         axis.scatter(
             [float(point["x"])], [float(point["y"])], s=175,
             marker="*", color="#d63f45", edgecolor="white", linewidth=1.0,
-            label="Emergency destination", zorder=7,
+            label="Emergency incident", zorder=7,
+        )
+
+    for hospital in hospitals:
+        access_node = hospital.get("access_node")
+        if access_node not in graph:
+            continue
+        point = graph.nodes[access_node]
+        is_selected = hospital.get("id") == (selected_hospital or {}).get("id")
+        axis.scatter(
+            [float(point["x"])], [float(point["y"])], s=135 if is_selected else 90,
+            marker="s", color="#198754" if is_selected else "#7b9b89",
+            edgecolor="white", linewidth=1.2,
+            label="Selected hospital road access" if is_selected else "Hospital road access",
+            zorder=7 if is_selected else 5,
         )
 
     center_latitude = sum(node_latitudes) / len(node_latitudes)
     axis.set_aspect(math.cos(math.radians(center_latitude)))
     axis.set_xlabel("Longitude")
     axis.set_ylabel("Latitude")
-    axis.set_title("Gulberg, Lahore - OpenStreetMap driving network")
+    axis.set_title("Gulberg, Lahore — A* emergency and hospital routes")
     axis.grid(color="#e8edf1", linewidth=0.5, alpha=0.8)
     axis.legend(loc="upper left", frameon=True, fontsize=8)
     figure.text(

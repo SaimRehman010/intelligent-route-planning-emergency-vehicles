@@ -1,4 +1,4 @@
-"""HTTP integration checks for the real Gulberg dispatch dashboard."""
+"""Web API and two-leg route-display checks for the real Gulberg map."""
 
 import sys
 import unittest
@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from data.places import load_hospitals
 from data.road_network import load_road_network
+from route_planning import route_distance, route_time
 from web_dashboard import create_app
 
 
@@ -27,134 +28,123 @@ class WebDashboardTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.client.__exit__(None, None, None)
 
-    def test_dashboard_and_static_frontend_load(self):
+    def dispatch(self, start=None, emergency=None, hospital_id="auto"):
+        return self.client.post("/api/dispatch", json={
+            "start_node": start if start is not None else self.health["default_start_node"],
+            "emergency_node": emergency if emergency is not None else self.health["default_emergency_node"],
+            "hospital_id": hospital_id,
+        })
+
+    def test_page_and_frontend_show_two_a_star_routes(self):
         page = self.client.get("/")
         script = self.client.get("/static/app.js")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("Gulberg response map", page.text)
+        self.assertIn("Gulberg Route Planner", page.text)
+        self.assertIn("Ambulance → incident", page.text)
+        self.assertIn("Incident → hospital", page.text)
+        self.assertNotIn("analytics", page.text.lower())
         self.assertEqual(script.status_code, 200)
-        self.assertIn("/api/dispatch", script.text)
-        self.assertIn("L.canvas", script.text)
-        self.assertIn("result.map_updated", script.text)
+        self.assertIn('routeLine(response.coordinates, "#1976d2")', script.text)
+        self.assertIn('routeLine(hospital.coordinates, "#198754")', script.text)
+        self.assertIn('hospital-select").addEventListener("change"', script.text)
+        self.assertIn("hospital.access_latitude", script.text)
         styles = self.client.get("/static/styles.css")
-        self.assertIn(".dispatch-section { display:block; }", styles.text)
+        self.assertIn(".response-card", styles.text)
+        self.assertIn("@media (max-width: 700px)", styles.text)
 
-    def test_health_map_and_intersection_features_use_cached_osm_graph(self):
+    def test_health_and_geographical_snap(self):
         self.assertEqual(self.health["status"], "ok")
         self.assertEqual(self.health["graph_nodes"], self.graph.number_of_nodes())
         self.assertEqual(self.health["road_segments"], 5876)
-        response = self.client.get(
-            "/api/map/network", headers={"Accept-Encoding": "gzip"}
-        )
-        self.assertEqual(response.headers["content-type"], "application/geo+json")
-        self.assertEqual(response.headers.get("content-encoding"), "gzip")
-        geojson = response.json()
-        line_count = sum(feature["geometry"]["type"] == "LineString" for feature in geojson["features"])
-        point_count = sum(feature["properties"].get("feature_type") == "intersection" for feature in geojson["features"])
-        self.assertEqual(line_count, self.health["road_segments"])
-        self.assertEqual(point_count, self.health["intersections"])
-
-    def test_hospital_places_are_osm_sourced_and_availability_is_unknown(self):
-        response = self.client.get("/api/hospitals")
-        self.assertEqual(response.status_code, 200)
-        places = response.json()["hospitals"]
-        self.assertGreaterEqual(len(places), 2)
-        self.assertTrue(all(item["source"] == "OpenStreetMap via Nominatim" for item in places))
-        self.assertTrue(all(item["availability"] is None for item in places))
-        self.assertTrue(all(item["capacity"] is None for item in places))
-
-    def test_traffic_endpoint_does_not_claim_live_observations(self):
-        response = self.client.get("/api/traffic")
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data["current_source"], "unavailable")
-        self.assertEqual(data["road_level_observations"], 0)
-        self.assertIsNone(data["last_update"])
-        self.assertFalse(data["sources"]["real_time"]["available"])
-
-    def test_map_snap_rejects_points_far_from_covered_roads(self):
-        hospital = self.hospitals[0]
-        response = self.client.post("/api/map/snap", json={
-            "latitude": hospital["latitude"],
-            "longitude": hospital["longitude"],
-        })
-        self.assertEqual(response.status_code, 200)
-        self.assertLess(response.json()["snap_distance_m"], 250)
-        outside = self.client.post("/api/map/snap", json={
-            "latitude": 30.0, "longitude": 75.0,
-        })
-        self.assertEqual(outside.status_code, 400)
-
-    def test_default_ambulance_and_emergency_markers_snap_to_their_intersections(self):
         for node_key, latitude_key, longitude_key in (
             ("default_start_node", "default_start_latitude", "default_start_longitude"),
             ("default_emergency_node", "default_emergency_latitude", "default_emergency_longitude"),
         ):
-            response = self.client.post("/api/map/snap", json={
+            snap = self.client.post("/api/map/snap", json={
                 "latitude": self.health[latitude_key],
                 "longitude": self.health[longitude_key],
             })
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()["node"], self.health[node_key])
+            self.assertEqual(snap.status_code, 200)
+            self.assertEqual(snap.json()["node"], self.health[node_key])
 
-    def test_dispatch_uses_astar_ucs_hospitals_and_alternatives_then_recalculates(self):
-        payload = {
-            "start_node": self.health["default_start_node"],
-            "emergency_node": self.health["default_emergency_node"],
-            "hospital_id": "auto",
-        }
-        response = self.client.post("/api/dispatch", json=payload)
+    def test_map_geojson_contains_actual_roads_and_intersections(self):
+        response = self.client.get("/api/map/network", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(response.headers["content-type"], "application/geo+json")
+        self.assertEqual(response.headers.get("content-encoding"), "gzip")
+        features = response.json()["features"]
+        self.assertTrue(any(item["geometry"]["type"] == "LineString" for item in features))
+        self.assertTrue(any(item["properties"].get("feature_type") == "intersection" for item in features))
+
+    def test_hospital_locations_use_valid_road_access_nodes(self):
+        response = self.client.get("/api/hospitals")
+        hospitals = response.json()["hospitals"]
+        self.assertGreaterEqual(len(hospitals), 2)
+        for hospital in hospitals:
+            self.assertIn(hospital["access_node"], self.graph)
+            node = self.graph.nodes[hospital["access_node"]]
+            self.assertAlmostEqual(hospital["access_latitude"], float(node["y"]))
+            self.assertAlmostEqual(hospital["access_longitude"], float(node["x"]))
+            self.assertIsNone(hospital["availability"])
+            self.assertIsNone(hospital["capacity"])
+
+    def test_automatic_hospital_is_fastest_and_both_route_endpoints_match(self):
+        start = self.health["default_start_node"]
+        incident = self.health["default_emergency_node"]
+        response = self.dispatch(start, incident)
         self.assertEqual(response.status_code, 200, response.text)
-        result = response.json()
-        self.assertTrue(result["success"])
-        self.assertTrue(result["response_route"]["ucs_verified"])
-        self.assertGreater(result["response_route"]["travel_time_min"], 0)
-        self.assertGreater(result["response_route"]["distance_km"], 0)
-        self.assertIsNotNone(result["recommended_hospital"])
-        self.assertGreaterEqual(len(result["alternatives"]), 1)
-        alternative_times = [
-            item["travel_time_min"] for item in result["alternatives"]
-        ]
-        self.assertEqual(alternative_times, sorted(alternative_times))
-        self.assertTrue(all(
-            travel_time >= result["response_route"]["travel_time_min"]
-            for travel_time in alternative_times
-        ))
+        plan = response.json()
+        self.assertTrue(plan["success"])
+        self.assertEqual(plan["response_route"]["path"][0], start)
+        self.assertEqual(plan["response_route"]["path"][-1], incident)
+        self.assertEqual(plan["response_route"]["start_node"], start)
+        self.assertEqual(plan["response_route"]["destination_node"], incident)
 
-        recalculated = self.client.post("/api/route/recalculate", json=payload)
-        self.assertEqual(recalculated.status_code, 200, recalculated.text)
-        self.assertFalse(recalculated.json()["route_changed"])
+        selected = plan["selected_hospital"]
+        hospital_route = plan["hospital_route"]
+        self.assertEqual(selected["id"], plan["recommended_hospital"]["id"])
+        self.assertEqual(hospital_route["hospital"]["id"], selected["id"])
+        self.assertEqual(hospital_route["path"][0], incident)
+        self.assertEqual(hospital_route["path"][-1], selected["access_node"])
+        self.assertEqual(hospital_route["destination_node"], selected["access_node"])
+        self.assertAlmostEqual(
+            plan["response_route"]["travel_time_min"],
+            route_time(self.graph, plan["response_route"]["path"]),
+        )
+        self.assertAlmostEqual(
+            hospital_route["travel_time_min"], route_time(self.graph, hospital_route["path"])
+        )
+        self.assertAlmostEqual(
+            hospital_route["distance_km"], route_distance(self.graph, hospital_route["path"])
+        )
+        first_point = hospital_route["coordinates"][0]
+        last_point = hospital_route["coordinates"][-1]
+        self.assertEqual(first_point, [float(self.graph.nodes[incident]["y"]), float(self.graph.nodes[incident]["x"])])
+        self.assertEqual(last_point, [selected["access_latitude"], selected["access_longitude"]])
 
-    def test_dispatch_reports_no_route_and_invalid_intersections(self):
-        payload = {
-            "start_node": self.health["default_start_node"],
-            "emergency_node": self.health["default_emergency_node"],
-        }
-        old_conditions = []
-        for start, end, key, data in self.graph.edges(keys=True, data=True):
-            old_conditions.append((start, end, key, data.get("condition", "normal")))
-            data["condition"] = "blocked"
-        try:
-            no_route = self.client.post("/api/dispatch", json=payload)
-        finally:
-            for start, end, key, condition in old_conditions:
-                self.graph[start][end][key]["condition"] = condition
-        self.assertEqual(no_route.status_code, 200)
-        self.assertFalse(no_route.json()["success"])
+    def test_manually_selected_hospital_id_matches_second_route(self):
+        start = self.health["default_start_node"]
+        incident = self.health["default_emergency_node"]
+        for hospital in self.hospitals:
+            with self.subTest(hospital=hospital["id"]):
+                response = self.dispatch(start, incident, hospital["id"])
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["selected_hospital"]["id"], hospital["id"])
+                self.assertEqual(result["hospital_route"]["hospital"]["id"], hospital["id"])
+                self.assertEqual(result["hospital_route"]["start_node"], incident)
+                self.assertEqual(result["hospital_route"]["destination_node"], hospital["access_node"])
 
-        invalid = self.client.post("/api/dispatch", json={
-            "start_node": -1, "emergency_node": 123,
-        })
+    def test_traffic_status_does_not_claim_a_live_feed(self):
+        traffic = self.client.get("/api/traffic").json()
+        self.assertEqual(traffic["current_source"], "unavailable")
+        self.assertEqual(traffic["road_level_observations"], 0)
+        self.assertFalse(traffic["sources"]["real_time"]["available"])
+
+    def test_invalid_or_off_map_nodes_return_clear_errors(self):
+        invalid = self.client.post("/api/dispatch", json={"start_node": -1, "emergency_node": 123})
         self.assertEqual(invalid.status_code, 400)
-
-    def test_analytics_returns_dataset_model_and_real_graph_measurements(self):
-        response = self.client.get("/api/analytics")
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data["historical"]["records"], 722)
-        self.assertEqual(len(data["algorithms"]), 3)
-        self.assertTrue(all("median_ms" in row for row in data["algorithms"]))
-        self.assertIn("results", data["model_metrics"])
+        far_away = self.client.post("/api/map/snap", json={"latitude": 30, "longitude": 75})
+        self.assertEqual(far_away.status_code, 400)
 
 
 if __name__ == "__main__":

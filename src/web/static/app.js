@@ -1,22 +1,20 @@
-/* Leaflet dashboard connected to the FastAPI route planner. */
-
 const state = {
   map: null,
   roads: null,
   intersections: null,
-  intersectionsVisible: false,
   intersectionZoomHandler: null,
   routeLayer: null,
-  alternativeLayers: [],
   markerLayer: null,
   hospitals: [],
   startNode: null,
   emergencyNode: null,
+  startPoint: null,
+  emergencyPoint: null,
+  selectedHospitalId: null,
   selectionMode: null,
-  dispatch: null,
-  toastTimer: null,
   trafficAvailable: false,
   trafficConfigured: false,
+  toastTimer: null,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -27,7 +25,7 @@ function showToast(message, isError = false) {
   toast.textContent = message;
   toast.className = `toast show${isError ? " error" : ""}`;
   clearTimeout(state.toastTimer);
-  state.toastTimer = setTimeout(() => { toast.className = "toast"; }, 4200);
+  state.toastTimer = window.setTimeout(() => { toast.className = "toast"; }, 4000);
 }
 
 async function api(path, options = {}) {
@@ -46,35 +44,33 @@ async function api(path, options = {}) {
   } finally {
     window.clearTimeout(timeout);
   }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.detail || data.message || `Request failed (${response.status})`);
-  }
-  return data;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.detail || result.message || `Request failed (${response.status})`);
+  return result;
 }
 
-function createMarkerIcon(kind, label) {
-  const size = kind === "ambulance" ? 34 : 30;
-  const className = kind === "ambulance" ? "ambulance-marker" : "emergency-marker";
-  return L.divIcon({
-    className: "",
-    html: `<div class="map-marker ${className}">${label}</div>`,
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2],
-  });
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]);
 }
 
-function hospitalIcon() {
+function locationIcon(kind, selected = false) {
+  const options = {
+    ambulance: { size: 32, className: "ambulance-marker", label: "A" },
+    incident: { size: 29, className: "emergency-marker", label: "!" },
+    hospital: { size: 26, className: `hospital-marker${selected ? " selected" : ""}`, label: "+" },
+  }[kind];
   return L.divIcon({
     className: "",
-    html: '<div class="map-marker hospital-marker">✚</div>',
-    iconSize: [27, 27],
-    iconAnchor: [13.5, 13.5],
+    html: `<div class="map-marker ${options.className}">${options.label}</div>`,
+    iconSize: [options.size, options.size],
+    iconAnchor: [options.size / 2, options.size / 2],
   });
 }
 
 function initMap() {
-  state.map = L.map("map", { zoomControl: true }).setView([31.5118, 74.3462], 14);
+  state.map = L.map("map").setView([31.5118, 74.3462], 14);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
@@ -85,23 +81,15 @@ function initMap() {
 }
 
 function roadPopup(properties) {
-  const distance = fmt(properties.distance_m, 0);
-  const condition = properties.traffic_status || "unavailable";
-  const traffic = condition === "unavailable"
-    ? "Traffic condition unavailable; route time uses a free-flow estimate."
-    : `${condition.toUpperCase()} · ${escapeHtml(properties.traffic_source)} · ${escapeHtml(properties.traffic_observed_at || "timestamp unavailable")}`;
+  const status = properties.traffic_status || "unavailable";
+  const traffic = status === "unavailable"
+    ? "No verified condition is available for this road."
+    : `${status.toUpperCase()} · ${escapeHtml(properties.traffic_source)} · ${escapeHtml(properties.traffic_observed_at || "time unavailable")}`;
   return `<div class="road-popup-title">${escapeHtml(properties.name)}</div>`
-    + `<div>${escapeHtml(properties.highway)} · ${distance} m</div>`
-    + `<div>Speed: ${fmt(properties.speed_kph, 0)} km/h (${escapeHtml(properties.speed_source)})</div>`
-    + `<div>One-way tag: ${escapeHtml(properties.oneway)}</div>`
-    + `<div class="road-popup-source">${traffic}</div>`
-    + (properties.traffic_incident ? `<div>${escapeHtml(properties.traffic_incident)}</div>` : "");
-}
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character]);
+    + `<div>${escapeHtml(properties.highway)} · ${fmt(properties.distance_m, 0)} m</div>`
+    + `<div>Estimated speed: ${fmt(properties.speed_kph, 0)} km/h · ${escapeHtml(properties.speed_source)}</div>`
+    + `<div>One way: ${escapeHtml(properties.oneway)}</div>`
+    + `<div class="road-popup-source">${traffic}</div>`;
 }
 
 async function loadNetwork(fitMap = false) {
@@ -112,33 +100,32 @@ async function loadNetwork(fitMap = false) {
     renderer,
     filter: (feature) => feature.properties.feature_type !== "intersection",
     style: (feature) => {
-      if (feature.properties.feature_type === "intersection") return {};
-      const colors = { normal: "#15956a", congested: "#e59025", heavy: "#dc453f", blocked: "#791f32", unavailable: "#748493" };
-      return { color: colors[feature.properties.traffic_status] || colors.unavailable, weight: 1.35, opacity: 0.68 };
+      const colors = {
+        normal: "#178753", congested: "#e58a20", heavy: "#d64b43",
+        blocked: "#912f35", unavailable: "#85929c",
+      };
+      return { color: colors[feature.properties.traffic_status] || colors.unavailable, weight: 1.5, opacity: 0.72 };
     },
     onEachFeature: (feature, layer) => {
-      if (feature.properties.feature_type === "intersection") return;
       layer.on("click", (event) => {
         L.DomEvent.stopPropagation(event);
         layer.bindPopup(roadPopup(feature.properties)).openPopup();
       });
     },
   }).addTo(state.map);
+
   if (state.intersections) state.map.removeLayer(state.intersections);
   if (state.intersectionZoomHandler) state.map.off("zoomend", state.intersectionZoomHandler);
-  state.intersectionsVisible = false;
   state.intersections = L.geoJSON(collection, {
     renderer,
     filter: (feature) => feature.properties.feature_type === "intersection",
-    pointToLayer: (_feature, latlng) => L.circleMarker(latlng, {
-      radius: 1.6, color: "#607689", weight: 0.5, fillColor: "#f8fbfc", fillOpacity: 0.75,
+    pointToLayer: (_feature, point) => L.circleMarker(point, {
+      radius: 1.5, color: "#627789", weight: 0.5, fillColor: "white", fillOpacity: 0.75,
     }),
   });
   state.intersectionZoomHandler = () => {
-    const shouldShow = state.map.getZoom() >= 17;
-    if (shouldShow && !state.intersectionsVisible) state.intersections.addTo(state.map);
-    if (!shouldShow && state.intersectionsVisible) state.map.removeLayer(state.intersections);
-    state.intersectionsVisible = shouldShow;
+    if (state.map.getZoom() >= 17) state.intersections.addTo(state.map);
+    else state.map.removeLayer(state.intersections);
   };
   state.map.on("zoomend", state.intersectionZoomHandler);
   state.intersectionZoomHandler();
@@ -149,36 +136,38 @@ async function loadNetwork(fitMap = false) {
 function updateMarkers() {
   state.markerLayer.clearLayers();
   if (state.startPoint) {
-    L.marker(state.startPoint, { icon: createMarkerIcon("ambulance", "A"), zIndexOffset: 500 })
-      .bindTooltip("Ambulance starting point", { direction: "top" })
+    L.marker(state.startPoint, { icon: locationIcon("ambulance"), zIndexOffset: 500 })
+      .bindTooltip("Ambulance start")
       .addTo(state.markerLayer);
   }
   if (state.emergencyPoint) {
-    L.marker(state.emergencyPoint, { icon: createMarkerIcon("emergency", "!"), zIndexOffset: 600 })
-      .bindTooltip("Emergency destination", { direction: "top" })
+    L.marker(state.emergencyPoint, { icon: locationIcon("incident"), zIndexOffset: 600 })
+      .bindTooltip("Emergency incident")
       .addTo(state.markerLayer);
   }
   state.hospitals.forEach((hospital) => {
-    const marker = L.marker([hospital.latitude, hospital.longitude], { icon: hospitalIcon(), zIndexOffset: 400 });
-    marker.bindPopup(`<div class="road-popup-title">${escapeHtml(hospital.name)}</div>`
-      + `<div>OpenStreetMap place · road access snap ${fmt(hospital.snap_distance_m, 0)} m</div>`
-      + "<div class='road-popup-source'>Capacity and current availability unknown.</div>");
-    marker.addTo(state.markerLayer);
+    const selected = hospital.id === state.selectedHospitalId;
+    const point = [hospital.access_latitude, hospital.access_longitude];
+    L.marker(point, { icon: locationIcon("hospital", selected), zIndexOffset: selected ? 450 : 400 })
+      .bindPopup(`<div class="road-popup-title">${escapeHtml(hospital.name)}</div>`
+        + `<div>Route ends at road access node ${hospital.access_node}.</div>`
+        + `<div class="road-popup-source">Mapped place is ${fmt(hospital.snap_distance_m, 0)} m from this node. Capacity and availability are unknown.</div>`)
+      .addTo(state.markerLayer);
   });
 }
 
 function setSelectionMode(mode) {
   state.selectionMode = state.selectionMode === mode ? null : mode;
   document.querySelectorAll(".select-map-button").forEach((button) => {
-    const selected = button.dataset.mode === state.selectionMode;
-    button.classList.toggle("selected", selected);
-    if (selected) button.textContent = "Click a road on the map to set this location";
-    else button.textContent = button.dataset.mode === "ambulance"
-      ? "⌖ Pick ambulance location on map" : "⌖ Pick emergency on map";
+    const active = button.dataset.mode === state.selectionMode;
+    button.classList.toggle("selected", active);
+    button.textContent = active
+      ? "Click a nearby road on the map"
+      : button.dataset.mode === "ambulance" ? "Choose ambulance point on map" : "Choose emergency point on map";
   });
   byId("map-instruction").textContent = state.selectionMode
-    ? `Click a nearby road to set the ${state.selectionMode === "ambulance" ? "ambulance" : "emergency"} location`
-    : "Select a location or review the default route";
+    ? `Click a nearby road to set the ${state.selectionMode} location.`
+    : "Choose locations, then calculate both journeys.";
 }
 
 async function pickMapLocation(event) {
@@ -192,122 +181,98 @@ async function pickMapLocation(event) {
     if (mode === "ambulance") {
       state.startNode = point.node;
       state.startPoint = [point.latitude, point.longitude];
-      byId("start-node").value = `Intersection ${point.node}`;
+      byId("start-node").value = `Road node ${point.node}`;
     } else {
       state.emergencyNode = point.node;
       state.emergencyPoint = [point.latitude, point.longitude];
-      byId("emergency-node").value = `Intersection ${point.node}`;
+      byId("emergency-node").value = `Road node ${point.node}`;
     }
     setSelectionMode(null);
-    clearCurrentRoute();
     updateMarkers();
-    updateSummaryLabels();
-    showToast(`Location snapped to intersection ${point.node} (${point.snap_distance_m} m).`);
+    if (state.startNode !== null && state.emergencyNode !== null) await dispatch();
+    else showToast(`Location set at road node ${point.node}.`);
   } catch (error) {
     showToast(error.message, true);
   }
 }
 
-function clearCurrentRoute() {
+function clearRoutes() {
   state.routeLayer.clearLayers();
-  state.dispatch = null;
-  byId("mission-status").textContent = "STANDBY";
+  state.selectedHospitalId = null;
+  byId("mission-status").textContent = "WAITING";
   byId("mission-status").classList.remove("active");
+  byId("response-nodes").textContent = "Choose locations to begin.";
   byId("response-time").innerHTML = "—<em> min</em>";
   byId("response-distance").innerHTML = "—<em> km</em>";
-  byId("arrival-time").textContent = "—";
-  byId("alternative-list").innerHTML = '<span class="muted">Dispatch to calculate alternatives.</span>';
-  byId("alternative-count").textContent = "0";
-  byId("recommended-hospital").innerHTML = '<span class="muted">Dispatch a route to calculate hospital options.</span>';
-  byId("stat-dispatches").textContent = "0";
-  byId("dispatch-stat-label").textContent = "No active route";
-  updateSummaryLabels();
+  byId("hospital-name").textContent = "Hospital will be selected after dispatch.";
+  byId("hospital-nodes").textContent = "This route starts at the incident node.";
+  byId("hospital-time").innerHTML = "—<em> min</em>";
+  byId("hospital-distance").innerHTML = "—<em> km</em>";
+  updateMarkers();
 }
 
-function updateSummaryLabels() {
-  byId("summary-start").textContent = state.startNode ? `Intersection ${state.startNode}` : "Choose a map location";
-  byId("summary-emergency").textContent = state.emergencyNode ? `Intersection ${state.emergencyNode}` : "Choose a map location";
-}
-
-function routeLine(coordinates, recommended = true) {
-  if (!coordinates || coordinates.length < 2) return null;
-  const style = recommended
-    ? { color: "#079b91", weight: 5, opacity: 0.95, lineCap: "round", lineJoin: "round" }
-    : { color: "#d1943e", weight: 3, opacity: 0.88, dashArray: "7 8", lineCap: "round" };
-  return L.polyline(coordinates, style).addTo(state.routeLayer);
-}
-
-function renderHospital(result) {
-  const hospital = result.recommended_hospital;
-  if (!hospital) {
-    byId("recommended-hospital").innerHTML = '<span class="muted">No reachable mapped hospital was found.</span>';
-    return;
-  }
-  const route = result.hospital_options.find((option) => option.hospital.id === hospital.id);
-  if (!route) {
-    byId("recommended-hospital").innerHTML = '<span class="muted">No reachable mapped hospital was found.</span>';
-    return;
-  }
-  byId("recommended-hospital").innerHTML = `<div class="hospital-recommend-card">`
-    + `<strong>${escapeHtml(hospital.name)}</strong>`
-    + `<small>Fastest reachable from the emergency · OpenStreetMap mapped</small>`
-    + `<small class="hospital-metrics">${fmt(route.travel_time_min, 1)} min · ${fmt(route.distance_km, 2)} km to nearest road access</small>`
-    + `<small>Facility availability and capacity unknown · road snap ${hospital.snap_distance_m} m</small></div>`;
-}
-
-function renderAlternatives(alternatives) {
-  byId("alternative-count").textContent = String(alternatives.length);
-  if (!alternatives.length) {
-    byId("alternative-list").innerHTML = '<span class="muted">No separate open alternative was found.</span>';
-    return;
-  }
-  byId("alternative-list").innerHTML = alternatives.map((item, index) => {
-    routeLine(item.coordinates, false);
-    return `<div class="alternative-item"><div><strong>Alternative ${index + 1}</strong>`
-      + `<small>${fmt(item.distance_km, 2)} km</small></div>`
-      + `<b>${fmt(item.travel_time_min, 1)} min</b></div>`;
-  }).join("");
+function routeLine(coordinates, color) {
+  if (!coordinates || coordinates.length < 2) return;
+  L.polyline(coordinates, {
+    color, weight: 5, opacity: 0.95, lineCap: "round", lineJoin: "round",
+  }).addTo(state.routeLayer);
 }
 
 function renderDispatch(result) {
-  state.dispatch = result;
   state.routeLayer.clearLayers();
-  routeLine(result.response_route.coordinates, true);
-  renderAlternatives(result.alternatives || []);
-  renderHospital(result);
-  byId("response-time").innerHTML = `${fmt(result.response_route.travel_time_min, 1)}<em> min</em>`;
-  byId("response-distance").innerHTML = `${fmt(result.response_route.distance_km, 2)}<em> km</em>`;
-  const arrival = result.estimated_arrival_at ? new Date(result.estimated_arrival_at) : null;
-  byId("arrival-time").textContent = arrival && !Number.isNaN(arrival.valueOf())
-    ? arrival.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—";
-  byId("mission-status").textContent = "ROUTE ACTIVE";
+  state.selectedHospitalId = result.selected_hospital?.id || null;
+  const response = result.response_route;
+  const hospital = result.hospital_route;
+  if (response) {
+    routeLine(response.coordinates, "#1976d2");
+    byId("response-nodes").textContent = `${response.start_node} → ${response.destination_node}`;
+    byId("response-time").innerHTML = `${fmt(response.travel_time_min)}<em> min</em>`;
+    byId("response-distance").innerHTML = `${fmt(response.distance_km, 2)}<em> km</em>`;
+  }
+  if (hospital && state.selectedHospitalId) {
+    routeLine(hospital.coordinates, "#198754");
+    byId("hospital-name").textContent = result.selected_hospital.name;
+    byId("hospital-nodes").textContent = `${hospital.start_node} → ${hospital.destination_node} · selected hospital access node`;
+    byId("hospital-time").innerHTML = `${fmt(hospital.travel_time_min)}<em> min</em>`;
+    byId("hospital-distance").innerHTML = `${fmt(hospital.distance_km, 2)}<em> km</em>`;
+  } else {
+    byId("hospital-name").textContent = "No hospital is reachable from this incident.";
+    byId("hospital-nodes").textContent = "The incident route is available; hospital route is not.";
+    byId("hospital-time").innerHTML = "—<em> min</em>";
+    byId("hospital-distance").innerHTML = "—<em> km</em>";
+  }
+  byId("mission-status").textContent = "ROUTES READY";
   byId("mission-status").classList.add("active");
-  byId("stat-dispatches").textContent = "1";
-  byId("dispatch-stat-label").textContent = "Route calculated";
-  byId("form-message").textContent = "A* selected the route; UCS verified its cost.";
+  byId("form-message").textContent = result.selected_hospital
+    ? `A* selected ${result.selected_hospital.name} for the incident-to-hospital route.`
+    : result.message;
   byId("form-message").classList.remove("error");
-  updateSummaryLabels();
   updateMarkers();
-  const bounds = result.response_route.coordinates.map((point) => point);
-  if (bounds.length) state.map.fitBounds(L.latLngBounds(bounds).pad(0.12), { maxZoom: 16 });
-  if (result.route_changed === true) showToast("Traffic data changed and the recommended route was recalculated.");
-  else if (result.route_changed === false) showToast("Route recalculated; the recommended path is unchanged.");
+
+  const points = [
+    ...(response?.coordinates || []),
+    ...(hospital?.coordinates || []),
+  ];
+  if (points.length) {
+    const bounds = L.latLngBounds(points);
+    if (bounds.isValid()) state.map.fitBounds(bounds.pad(0.12), { maxZoom: 16 });
+  }
 }
 
 async function dispatch(recalculate = false) {
-  if (!state.startNode || !state.emergencyNode) {
-    showToast("Choose both the ambulance and emergency locations first.", true);
+  if (state.startNode === null || state.emergencyNode === null) {
+    showToast("Choose both locations on the map first.", true);
     return;
   }
   const button = byId("dispatch-button");
-  const oldText = button.innerHTML;
+  const oldText = button.textContent;
   button.disabled = true;
-  button.innerHTML = "<span>Calculating route…</span><span>⋯</span>";
-  byId("form-message").textContent = "Checking A* route against UCS…";
+  button.textContent = "Calculating A* routes…";
+  clearRoutes();
+  byId("form-message").textContent = "Finding the incident route and a reachable hospital…";
   byId("form-message").classList.remove("error");
   try {
-    const endpoint = recalculate ? "/api/route/recalculate" : "/api/dispatch";
-    const result = await api(endpoint, {
+    const result = await api(recalculate ? "/api/route/recalculate" : "/api/dispatch", {
       method: "POST",
       body: JSON.stringify({
         start_node: state.startNode,
@@ -315,45 +280,36 @@ async function dispatch(recalculate = false) {
         hospital_id: byId("hospital-select").value,
       }),
     });
-    if (result.map_updated) {
-      await loadNetwork();
-      await loadTraffic();
-    }
+    if (result.map_updated) await loadNetwork();
     if (!result.success) {
-      clearCurrentRoute();
+      clearRoutes();
       byId("form-message").textContent = result.message || "No route is available.";
       byId("form-message").classList.add("error");
-      showToast(result.message || "No open route is available.", true);
+      showToast(result.message || "No route is available.", true);
       return;
     }
     renderDispatch(result);
   } catch (error) {
+    clearRoutes();
     byId("form-message").textContent = error.message;
     byId("form-message").classList.add("error");
     showToast(error.message, true);
   } finally {
     button.disabled = false;
-    button.innerHTML = oldText;
+    button.textContent = oldText;
   }
 }
 
 async function loadHealth() {
   const data = await api("/api/health");
-  byId("stat-intersections").textContent = Number(data.intersections).toLocaleString();
-  byId("stat-roads").textContent = Number(data.road_segments).toLocaleString();
-  byId("map-coverage").textContent = `${Number(data.graph_nodes).toLocaleString()} road nodes · 2.5 km query`;
-  if (state.startNode === null) {
-    state.startNode = data.default_start_node;
-    state.startPoint = [data.default_start_latitude, data.default_start_longitude];
-    byId("start-node").value = `Intersection ${state.startNode} · Liberty Market`;
-  }
-  if (state.emergencyNode === null) {
-    state.emergencyNode = data.default_emergency_node;
-    state.emergencyPoint = [data.default_emergency_latitude, data.default_emergency_longitude];
-    byId("emergency-node").value = `Intersection ${state.emergencyNode} · default map point`;
-  }
+  byId("map-coverage").textContent = `${Number(data.graph_nodes).toLocaleString()} road nodes · ${Number(data.road_segments).toLocaleString()} road links`;
+  state.startNode = data.default_start_node;
+  state.startPoint = [data.default_start_latitude, data.default_start_longitude];
+  state.emergencyNode = data.default_emergency_node;
+  state.emergencyPoint = [data.default_emergency_latitude, data.default_emergency_longitude];
+  byId("start-node").value = `Road node ${state.startNode} · default start`;
+  byId("emergency-node").value = `Road node ${state.emergencyNode} · default incident`;
   updateMarkers();
-  updateSummaryLabels();
 }
 
 async function loadHospitals() {
@@ -367,8 +323,8 @@ async function loadHospitals() {
     selector.appendChild(option);
   });
   byId("hospital-list").innerHTML = state.hospitals.length
-    ? state.hospitals.map((hospital) => `<div class="hospital-item"><span class="hospital-symbol">✚</span><div><strong>${escapeHtml(hospital.name)}</strong><small>OSM place · availability unknown</small></div></div>`).join("")
-    : '<span class="muted">No mapped hospitals fall within the cached road coverage.</span>';
+    ? state.hospitals.map((hospital) => `<div class="hospital-item"><span class="hospital-symbol">+</span><span>${escapeHtml(hospital.name)}<small>Road access node ${hospital.access_node}</small></span></div>`).join("")
+    : '<span class="muted">No mapped hospitals are available.</span>';
   updateMarkers();
 }
 
@@ -376,102 +332,25 @@ async function loadTraffic() {
   const data = await api("/api/traffic");
   state.trafficAvailable = data.current_source === "real_time";
   state.trafficConfigured = Boolean(data.sources?.real_time?.configured);
-  byId("stat-observations").textContent = String(data.road_level_observations);
-  byId("stat-congested").textContent = `${data.congested_roads_known} known`;
-  byId("stat-blocked").textContent = `${data.blocked_roads_known} known`;
-  byId("last-update").textContent = data.last_update || "No live observation";
-  byId("traffic-headline").textContent = data.current_label;
-  byId("traffic-detail-label").textContent = data.current_source === "real_time"
-    ? `${data.mapped_edges} exact OSM edge matches` : "Road conditions are unknown";
-  byId("traffic-source-chip").textContent = data.current_source === "real_time"
-    ? `Live · ${data.sources.real_time.provider}` : "OSM free-flow estimates";
-  byId("traffic-note").textContent = data.reason || "Historical zone data and model estimates remain separate from road observations.";
-  byId("stat-observation-detail").textContent = data.current_source === "real_time"
-    ? `${data.mapped_edges} matched OSM edges` : "No mapped road observations";
-  byId("stat-congested-detail").textContent = data.current_source === "real_time"
-    ? "Congested and heavy observations" : "No feed; other roads unknown";
-  byId("stat-blocked-detail").textContent = data.current_source === "real_time"
-    ? "Verified closure reports only" : "Closure data unavailable";
-  byId("traffic-observation-summary").textContent = `${data.road_level_observations} · ${data.mapped_edges} edges`;
-  byId("traffic-last-observation").textContent = data.last_update || "Unavailable";
-  const incidentList = byId("incident-list");
-  incidentList.innerHTML = data.incidents?.length
-    ? data.incidents.map((item) => `<div class="incident-item"><strong>${escapeHtml(item.road_name)}</strong><span>${escapeHtml(item.description)}</span><small>${escapeHtml(item.source)} · ${escapeHtml(item.observed_at)}</small></div>`).join("")
-    : '<span class="muted">No verified incidents available.</span>';
-  const conditionCard = byId("traffic-condition-card");
-  conditionCard.innerHTML = data.current_source === "real_time"
-    ? `<span class="warning-icon">●</span><div><strong>Live observations · ${escapeHtml(data.sources.real_time.provider)}</strong><small>${data.mapped_edges} exact OSM edge matches · observed ${escapeHtml(data.last_update || "time unavailable")}</small></div>`
-    : `<span class="warning-icon">!</span><div><strong>Live data unavailable</strong><small>${escapeHtml(data.reason || "Displayed route times use OSM free-flow estimates.")}</small></div>`;
-  byId("traffic-status-dot").className = `status-dot ${data.current_source === "real_time" ? "status-good" : "status-muted"}`;
+  byId("traffic-headline").textContent = data.current_label || "Traffic status unavailable";
+  byId("traffic-detail").textContent = data.current_source === "real_time"
+    ? `${data.mapped_edges} matching road links · ${data.congested_roads_known} congested · ${data.blocked_roads_known} blocked`
+    : "No verified live road observations. Route times use OSM speed estimates.";
+  byId("traffic-last-update").textContent = data.last_update
+    ? `Last observation: ${data.last_update}` : "No live observation";
+  byId("incident-list").innerHTML = data.incidents?.length
+    ? data.incidents.map((incident) => `<div class="incident-item"><strong>${escapeHtml(incident.road_name)}</strong><span>${escapeHtml(incident.description)}</span><small>${escapeHtml(incident.source)} · ${escapeHtml(incident.observed_at)}</small></div>`).join("")
+    : "";
   return data;
 }
 
-function renderBars(container, rows, valueKey, labelKey, colorClass = "") {
-  if (!rows || !rows.length) {
-    container.innerHTML = '<span class="muted">No historical data available.</span>';
-    return;
-  }
-  const maximum = Math.max(...rows.map((row) => Number(row[valueKey]) || 0), 0.01);
-  container.innerHTML = rows.map((row) => {
-    const value = Number(row[valueKey]) || 0;
-    const height = Math.max(4, value / maximum * 66);
-    return `<div class="bar-column ${colorClass}"><span class="bar-value">${fmt(value, 1)}</span>`
-      + `<div class="bar" style="height:${height}px"></div><span class="bar-label" title="${escapeHtml(row[labelKey])}">${escapeHtml(row[labelKey])}</span></div>`;
-  }).join("");
-}
-
-function renderModelMetrics(report) {
-  const container = byId("model-chart");
-  if (!report || !Array.isArray(report.results)) {
-    container.innerHTML = `<span class="muted">${escapeHtml(report?.note || "Run the historical model experiment to show its metrics.")}</span>`;
-    return;
-  }
-  container.innerHTML = report.results.map((row) => `<div class="model-result"><strong>${escapeHtml(row.model)}</strong>`
-    + `<span>MAE ${fmt(row.mae, 3)}<br>RMSE ${fmt(row.rmse, 3)}<br>R² ${fmt(row.r2, 3)}</span></div>`).join("");
-}
-
-function renderAlgorithms(rows) {
-  const container = byId("algorithm-chart");
-  if (!rows || !rows.length) {
-    container.innerHTML = '<span class="muted">No algorithm measurements available.</span>';
-    return;
-  }
-  const maxExpanded = Math.max(...rows.map((row) => row.expanded_nodes), 1);
-  container.innerHTML = rows.map((row) => {
-    const shortName = row.algorithm.startsWith("UCS") ? "UCS" : row.algorithm.startsWith("A*") ? "A*" : "BFS";
-    const className = shortName === "A*" ? "astar" : shortName.toLowerCase();
-    const width = Math.max(2, row.expanded_nodes / maxExpanded * 100);
-    return `<div class="algorithm-row ${className}" title="${fmt(row.travel_time_min, 2)} min · ${fmt(row.distance_km, 2)} km">`
-      + `<span class="algorithm-name">${shortName} · ${Number(row.expanded_nodes).toLocaleString()} expanded</span>`
-      + `<div class="algorithm-bar-bg"><div class="algorithm-bar" style="width:${width}%"></div></div>`
-      + `<span class="algorithm-value">${fmt(row.median_ms, 2)} ms</span></div>`;
-  }).join("");
-}
-
-async function loadAnalytics() {
-  try {
-    const data = await api("/api/analytics");
-    if (data.historical?.time_slots) {
-      renderBars(byId("time-chart"), data.historical.time_slots, "median_multiplier", "name");
-      renderBars(byId("day-chart"), data.historical.weekday_weekend, "median_estimated_minutes", "name", "teal");
-    } else {
-      byId("time-chart").innerHTML = '<span class="muted">Historical dataset unavailable.</span>';
-      byId("day-chart").innerHTML = '<span class="muted">Historical dataset unavailable.</span>';
-    }
-    renderModelMetrics(data.model_metrics);
-    renderAlgorithms(data.algorithms);
-  } catch (error) {
-    byId("time-chart").innerHTML = `<span class="muted">${escapeHtml(error.message)}</span>`;
-  }
-}
-
-async function refreshDashboard(silent = false) {
+async function refreshTraffic() {
   try {
     const result = await api("/api/traffic/refresh", { method: "POST" });
     if (result.map_updated) await loadNetwork();
     await loadTraffic();
     if (result.route) renderDispatch(result.route);
-    if (!silent) showToast(result.message);
+    showToast(result.message || "Traffic status refreshed.");
   } catch (error) {
     showToast(error.message, true);
   }
@@ -479,11 +358,14 @@ async function refreshDashboard(silent = false) {
 
 async function startDashboard() {
   initMap();
-  byId("dispatch-button").addEventListener("click", () => dispatch(false));
-  byId("refresh-button").addEventListener("click", () => refreshDashboard(false));
+  byId("dispatch-button").addEventListener("click", () => dispatch());
+  byId("refresh-button").addEventListener("click", refreshTraffic);
   byId("fit-map-button").addEventListener("click", () => {
     const bounds = state.roads?.getBounds();
     if (bounds?.isValid()) state.map.fitBounds(bounds.pad(0.04));
+  });
+  byId("hospital-select").addEventListener("change", () => {
+    if (state.startNode !== null && state.emergencyNode !== null) dispatch();
   });
   document.querySelectorAll(".select-map-button").forEach((button) => {
     button.addEventListener("click", () => setSelectionMode(button.dataset.mode));
@@ -491,14 +373,14 @@ async function startDashboard() {
   try {
     await loadNetwork(true);
     await loadHealth();
-    await Promise.all([loadHospitals(), loadTraffic(), loadAnalytics()]);
+    await Promise.all([loadHospitals(), loadTraffic()]);
     state.map.invalidateSize();
     window.setInterval(() => {
-      if ((state.trafficAvailable || state.trafficConfigured) && !document.hidden) refreshDashboard(true);
+      if ((state.trafficAvailable || state.trafficConfigured) && !document.hidden) refreshTraffic();
     }, 60000);
   } catch (error) {
     showToast(error.message, true);
-    byId("map-instruction").textContent = "Unable to load map data from the local server.";
+    byId("map-instruction").textContent = "The map could not load. Check the server and try refreshing.";
   }
 }
 

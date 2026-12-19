@@ -150,9 +150,8 @@ class LiveTrafficTests(unittest.TestCase):
         # and remains a valid lower bound, so A* need not fall back to UCS.
         self.assertTrue(heuristic_is_admissible(graph, positions))
         result = plan_leg(graph, positions, 1, 4)
-        self.assertEqual(result["algorithm"], "A* Search")
+        self.assertEqual(result["algorithm"], "A*")
         self.assertTrue(result["path"])
-        self.assertTrue(result["verified"])
 
     def test_verified_closure_blocks_only_matching_directed_edge(self):
         graph = small_graph()
