@@ -1,8 +1,11 @@
 """Web API and two-leg route-display checks for the real Gulberg map."""
 
 import sys
+import json
 import unittest
 from pathlib import Path
+
+import networkx as nx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -12,6 +15,8 @@ from data.places import load_hospitals
 from data.road_network import load_road_network
 from route_planning import route_distance, route_time
 from web_dashboard import create_app
+from data.candidate_a_network import CORE_BOUNDS, ZONE_IDS, edge_zone_ids, load_zone_polygons, validate_graph
+from dataset_loader import load_lahore_traffic_data
 
 
 class WebDashboardTests(unittest.TestCase):
@@ -52,6 +57,10 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn('id="time-slot"', page.text)
         self.assertIn('id="weather"', page.text)
         self.assertIn("historical_adjusted_route_edges", script.text)
+        self.assertIn("ambulance-marker", script.text)
+        self.assertIn("emergency-marker", script.text)
+        self.assertIn("historical-data-based travel-time estimates", page.text.lower())
+        self.assertIn("Array.isArray(body.detail)", script.text)
         styles = self.client.get("/static/styles.css")
         self.assertIn(".response-card", styles.text)
         self.assertIn("@media (max-width: 700px)", styles.text)
@@ -176,12 +185,67 @@ class CandidateDashboardTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         plan = result.json()
         self.assertTrue(plan["success"])
+        self.assertEqual(
+            {option["name"] for option in plan["hospital_options"]},
+            {"Amanat Eye Hospital", "United Christian Hospital"},
+        )
         self.assertLess(abs(plan["response_route"]["coordinates"][0][0] - 31.5118161), 0.001)
         self.assertEqual(plan["selected_hospital"]["access_node"], plan["hospital_route"]["destination_node"])
         self.assertEqual(plan["selected_hospital"]["id"], plan["recommended_hospital"]["id"])
+        fastest_option = min(plan["hospital_options"], key=lambda option: option["travel_time_min"])
+        self.assertEqual(plan["selected_hospital"]["name"], fastest_option["name"])
         self.assertAlmostEqual(plan["total_estimated_travel_time_min"],
                                plan["response_route"]["travel_time_min"] + plan["hospital_route"]["travel_time_min"])
+        self.assertAlmostEqual(plan["total_distance_km"],
+                               plan["response_route"]["distance_km"] + plan["hospital_route"]["distance_km"])
         self.assertIn("not live", plan["traffic_source"].lower())
+
+    def test_candidate_graph_uses_all_zone_geometries_and_valid_attributes(self):
+        graph = self.client.app.state.graph
+        zones = self.client.app.state.zone_polygons
+        self.assertIsInstance(graph, nx.MultiDiGraph)
+        self.assertTrue(graph.is_directed())
+        self.assertEqual(CORE_BOUNDS, (74.319185, 31.507129, 74.355856, 31.534385))
+        self.assertEqual(set(zones), set(ZONE_IDS))
+        for start, end, _key, edge in graph.edges(keys=True, data=True):
+            geometry = edge["geometry"]
+            actual_memberships = {
+                zone_id for zone_id, polygon in zones.items()
+                if geometry.intersects(polygon)
+            }
+            self.assertEqual(edge_zone_ids(edge), actual_memberships, (start, end))
+            self.assertGreater(float(edge["road_length_m"]), 0)
+            self.assertGreater(float(edge["estimated_speed_kmh"]), 0)
+            self.assertEqual(bool(edge["is_context_road"]), not actual_memberships)
+        report = validate_graph(
+            graph, zones, self.client.app.state.zone_names, "cached Candidate A zones"
+        )
+        self.assertEqual(report["weak_component_count"], nx.number_weakly_connected_components(graph))
+        self.assertEqual(report["largest_component_nodes"], max(map(len, nx.weakly_connected_components(graph))))
+        self.assertGreater(report["oneway_tagged_directed_edges"], 0)
+        self.assertGreater(report["parallel_directed_endpoint_pairs"], 0)
+        self.assertTrue(all(report["zone_counts"][zone]["physical_roads"] > 0 for zone in ZONE_IDS))
+        self.assertTrue(all(check["reachable"] for check in report["path_checks"]))
+
+    def test_dataset_zone_ids_match_zone_geojson_and_missing_filter_is_rejected(self):
+        data = load_lahore_traffic_data()
+        data_zone_ids = set(data.origin_zone.dropna().astype(int)) | set(data.dest_zone.dropna().astype(int))
+        _, _, zone_file = load_zone_polygons()
+        zone_document = json.loads(zone_file.read_text(encoding="utf-8"))
+        geojson_zone_ids = {
+            int(feature["properties"]["zoneId"])
+            for feature in zone_document["features"]
+            if feature.get("properties", {}).get("zoneId") not in (None, "")
+        }
+        self.assertTrue(set(ZONE_IDS).issubset(data_zone_ids))
+        self.assertTrue(data_zone_ids.issubset(geojson_zone_ids))
+        self.assertEqual(data.attrs["cleaning_summary"]["output_rows"], len(data))
+        invalid = self.client.post("/api/candidate/dispatch", json={
+            "ambulance_location": {"latitude": 31.5118161, "longitude": 74.3461589},
+            "incident_location": {"latitude": 31.5073609, "longitude": 74.3305800},
+            "time_slot": "rush_hour_typo", "weather_condition": "clear",
+        })
+        self.assertEqual(invalid.status_code, 422)
 
 
 if __name__ == "__main__":

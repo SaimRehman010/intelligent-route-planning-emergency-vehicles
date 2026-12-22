@@ -24,6 +24,7 @@ from emergency_dispatch import plan_emergency_dispatch, snap_to_road_node, DEFAU
 from data.candidate_a_network import (
     GRAPH_FILE as CANDIDATE_GRAPH_FILE, CORE_BOUNDS, make_core_and_context_polygons,
     load_zone_polygons, download_candidate_graph,
+    normalize_graphml_road_attributes,
 )
 from data.historical_congestion_lookup import build_historical_lookup
 from dataset_loader import load_lahore_traffic_data
@@ -193,7 +194,9 @@ def create_app(graph=None, hospitals=None, traffic_provider=None, candidate_mode
             if application.state.candidate_mode:
                 if not CANDIDATE_GRAPH_FILE.is_file():
                     download_candidate_graph()
-                application.state.graph = ox.io.load_graphml(CANDIDATE_GRAPH_FILE)
+                application.state.graph = normalize_graphml_road_attributes(
+                    ox.io.load_graphml(CANDIDATE_GRAPH_FILE)
+                )
             else:
                 application.state.graph = load_road_network()
         if application.state.hospitals is None:

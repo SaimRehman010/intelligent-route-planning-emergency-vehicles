@@ -296,6 +296,22 @@ def edge_zone_ids(edge):
     return {int(value) for value in str(raw).split(";") if value.strip()}
 
 
+def normalize_graphml_road_attributes(graph):
+    """Restore stable numeric and boolean types for custom GraphML attributes."""
+    numeric_fields = (
+        "road_length_m", "estimated_speed_kmh", "base_travel_time_min",
+    )
+    for _, _, _, edge in graph.edges(keys=True, data=True):
+        for field in numeric_fields:
+            if field in edge:
+                edge[field] = float(edge[field])
+        if "is_context_road" in edge and isinstance(edge["is_context_road"], str):
+            edge["is_context_road"] = edge["is_context_road"].strip().lower() in {
+                "true", "yes", "1",
+            }
+    return graph
+
+
 def get_nearest_node(graph, latitude, longitude):
     """Return the nearest OSM node and its straight-line snap distance."""
     node = ox.distance.nearest_nodes(graph, X=float(longitude), Y=float(latitude))
@@ -386,8 +402,20 @@ def validate_graph(graph, zone_polygons, zone_names, zone_file):
         start_node = node_for_place[start_name]
         end_node = node_for_place[end_name]
         try:
+            def road_length_weight(_start, _end, edge_data):
+                """Return a numeric minimum length, including parallel roads."""
+                if graph.is_multigraph():
+                    road_edges = edge_data.values()
+                else:
+                    road_edges = [edge_data]
+                lengths = [
+                    float(edge.get("road_length_m", edge.get("length", 0)))
+                    for edge in road_edges
+                ]
+                return min(lengths)
+
             path = nx.shortest_path(
-                graph, start_node, end_node, weight="road_length_m"
+                graph, start_node, end_node, weight=road_length_weight
             )
             distance_m = 0.0
             for first, second in zip(path, path[1:]):
@@ -688,6 +716,7 @@ def build_candidate_a(refresh=False):
     zone_polygons, zone_names, zone_file = load_zone_polygons()
     if GRAPH_FILE.exists() and not refresh:
         graph = ox.io.load_graphml(GRAPH_FILE)
+        normalize_graphml_road_attributes(graph)
     else:
         graph = download_candidate_graph()
 

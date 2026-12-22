@@ -10,7 +10,12 @@ async function api(path, options = {}) {
   try {
     const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options, signal: controller.signal });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.detail || body.message || `Request failed (${response.status})`);
+    if (!response.ok) {
+      const detail = Array.isArray(body.detail)
+        ? body.detail.map((issue) => `${(issue.loc || []).slice(-1)[0] || "Input"}: ${issue.msg}`).join("; ")
+        : body.detail;
+      throw new Error(detail || body.message || `Request failed (${response.status})`);
+    }
     return body;
   } catch (error) {
     if (error.name === "AbortError") throw new Error("The server did not respond in time. Please try again.");
@@ -114,7 +119,7 @@ async function startDashboard() {
   try {
     const collection = await api("/api/map/network"); loadLayers(collection, true);
     const health = await api("/api/health");
-    byId("map-coverage").textContent = `${Number(health.graph_nodes).toLocaleString()} intersections · ${Number(health.road_segments).toLocaleString()} directed road links`;
+    byId("map-coverage").textContent = `${Number(health.graph_nodes).toLocaleString()} road nodes · ${Number(health.road_segments).toLocaleString()} directed links`;
     state.startNode = health.default_start_node; state.startPoint = [health.default_start_latitude, health.default_start_longitude];
     state.incidentNode = health.default_emergency_node; state.incidentPoint = [health.default_emergency_latitude, health.default_emergency_longitude];
     byId("start-node").value = `Suggested road intersection ${state.startNode}`; byId("emergency-node").value = `Suggested road intersection ${state.incidentNode}`;
