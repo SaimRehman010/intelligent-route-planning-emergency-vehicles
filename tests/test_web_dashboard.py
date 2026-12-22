@@ -51,7 +51,7 @@ class WebDashboardTests(unittest.TestCase):
         self.assertNotIn("hospital-select", page.text)
         self.assertIn('id="time-slot"', page.text)
         self.assertIn('id="weather"', page.text)
-        self.assertIn("Historical zone-pair congestion medians", script.text)
+        self.assertIn("historical_adjusted_route_edges", script.text)
         styles = self.client.get("/static/styles.css")
         self.assertIn(".response-card", styles.text)
         self.assertIn("@media (max-width: 700px)", styles.text)

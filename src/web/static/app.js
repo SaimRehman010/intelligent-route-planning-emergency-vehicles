@@ -86,7 +86,7 @@ function renderDispatch(result) {
   byId("total-time").textContent = `${fmt(result.total_estimated_travel_time_min)} min`;
   byId("total-distance").textContent = `${fmt(result.total_distance_km, 2)} km total route distance`;
   byId("traffic-headline").textContent = `${result.time_slot.replaceAll("_", " ")} · ${result.weather_condition}`;
-  byId("traffic-detail").textContent = "Historical zone-pair congestion medians are used only for defensibly mapped edges; other edges retain base OSM estimates.";
+  byId("traffic-detail").textContent = `${result.historical_adjusted_route_edges || 0} route road(s) had a non-neutral historical multiplier. Other roads retain base OSM estimates; zone-pair records are used only where mapping is defensible.`;
   byId("traffic-last-update").textContent = "Historical data-based estimate · not a live observation or prediction.";
   byId("mission-status").textContent = "ROUTES READY"; byId("mission-status").classList.add("active");
   byId("form-message").textContent = `Recommended ${result.selected_hospital.name}, the fastest reachable candidate by estimated travel time.`;
