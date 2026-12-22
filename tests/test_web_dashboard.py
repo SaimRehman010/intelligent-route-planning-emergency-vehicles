@@ -28,6 +28,7 @@ class WebDashboardTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.client.__exit__(None, None, None)
 
+
     def dispatch(self, start=None, emergency=None, hospital_id="auto"):
         return self.client.post("/api/dispatch", json={
             "start_node": start if start is not None else self.health["default_start_node"],
@@ -39,15 +40,18 @@ class WebDashboardTests(unittest.TestCase):
         page = self.client.get("/")
         script = self.client.get("/static/app.js")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("Gulberg Route Planner", page.text)
+        self.assertIn("Lahore Dispatch", page.text)
         self.assertIn("Ambulance → incident", page.text)
         self.assertIn("Incident → hospital", page.text)
         self.assertNotIn("analytics", page.text.lower())
         self.assertEqual(script.status_code, 200)
-        self.assertIn('routeLine(response.coordinates, "#1976d2")', script.text)
-        self.assertIn('routeLine(hospital.coordinates, "#198754")', script.text)
-        self.assertIn('hospital-select").addEventListener("change"', script.text)
-        self.assertIn("hospital.access_latitude", script.text)
+        self.assertIn('routeLine(result.response_route, "#1976d2")', script.text)
+        self.assertIn('routeLine(result.hospital_route, "#198754")', script.text)
+        self.assertIn('"/api/candidate/dispatch"', script.text)
+        self.assertNotIn("hospital-select", page.text)
+        self.assertIn('id="time-slot"', page.text)
+        self.assertIn('id="weather"', page.text)
+        self.assertIn("Historical zone-pair congestion medians", script.text)
         styles = self.client.get("/static/styles.css")
         self.assertIn(".response-card", styles.text)
         self.assertIn("@media (max-width: 700px)", styles.text)
@@ -145,6 +149,39 @@ class WebDashboardTests(unittest.TestCase):
         self.assertEqual(invalid.status_code, 400)
         far_away = self.client.post("/api/map/snap", json={"latitude": 30, "longitude": 75})
         self.assertEqual(far_away.status_code, 400)
+
+
+class CandidateDashboardTests(unittest.TestCase):
+    """Exercise the dashboard's Candidate A UI API against local cached data."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(create_app(candidate_mode=True))
+        cls.client.__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.__exit__(None, None, None)
+
+    def test_candidate_map_and_historical_dispatch(self):
+        collection = self.client.get("/api/map/network").json()
+        kinds = {feature["properties"].get("feature_type") for feature in collection["features"]}
+        self.assertTrue({"road", "intersection", "zone", "study_area"}.issubset(kinds))
+        self.assertTrue(any(feature["properties"].get("is_context_road") for feature in collection["features"] if feature["properties"].get("feature_type") == "road"))
+        result = self.client.post("/api/candidate/dispatch", json={
+            "ambulance_location": {"latitude": 31.5118161, "longitude": 74.3461589},
+            "incident_location": {"latitude": 31.5073609, "longitude": 74.3305800},
+            "time_slot": "evening_peak", "weather_condition": "clear",
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        plan = result.json()
+        self.assertTrue(plan["success"])
+        self.assertLess(abs(plan["response_route"]["coordinates"][0][0] - 31.5118161), 0.001)
+        self.assertEqual(plan["selected_hospital"]["access_node"], plan["hospital_route"]["destination_node"])
+        self.assertEqual(plan["selected_hospital"]["id"], plan["recommended_hospital"]["id"])
+        self.assertAlmostEqual(plan["total_estimated_travel_time_min"],
+                               plan["response_route"]["travel_time_min"] + plan["hospital_route"]["travel_time_min"])
+        self.assertIn("not live", plan["traffic_source"].lower())
 
 
 if __name__ == "__main__":

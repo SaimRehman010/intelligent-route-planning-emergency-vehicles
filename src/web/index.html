@@ -1,99 +1,46 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#10243a">
-  <title>Gulberg Emergency Route Planner</title>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10243a"><title>Lahore Emergency Dispatch</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="/static/styles.css?v=2">
+  <link rel="stylesheet" href="/static/styles.css?v=3">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <header class="brand">
-        <span class="brand-mark" aria-hidden="true">+</span>
-        <span><strong>Gulberg Route Planner</strong><small>EMERGENCY DISPATCH</small></span>
-      </header>
-
-      <section class="side-section" aria-labelledby="dispatch-heading">
-        <div class="section-heading"><h2 id="dispatch-heading">Dispatch ambulance</h2><span class="ready-pill">MAP READY</span></div>
-
-        <label for="start-node">Ambulance location</label>
-        <input id="start-node" type="text" readonly value="Loading road map…">
-        <button class="select-map-button" data-mode="ambulance">Choose ambulance point on map</button>
-
-        <label for="emergency-node">Emergency location</label>
-        <input id="emergency-node" type="text" readonly value="Loading road map…">
-        <button class="select-map-button" data-mode="emergency">Choose emergency point on map</button>
-
-        <label for="hospital-select">Hospital for transport</label>
-        <select id="hospital-select"><option value="auto">Recommend fastest reachable</option></select>
-        <p class="hint">Changing the hospital updates the return route.</p>
-        <button id="dispatch-button" class="dispatch-button">Calculate both routes</button>
+      <header class="brand"><span class="brand-mark">+</span><span><strong>Lahore Dispatch</strong><small>EMERGENCY ROUTE PLANNER</small></span></header>
+      <section class="side-section">
+        <div class="section-heading"><h2>Plan a journey</h2><span class="ready-pill">CANDIDATE A</span></div>
+        <label for="start-node">Ambulance starting point</label><input id="start-node" readonly value="Loading map…">
+        <button class="select-map-button" data-mode="ambulance">Choose on map</button>
+        <label for="emergency-node">Incident location</label><input id="emergency-node" readonly value="Loading map…">
+        <button class="select-map-button" data-mode="emergency">Choose on map</button>
+        <div class="input-row"><div><label for="time-slot">Historical time slot</label><select id="time-slot"><option value="morning_peak">Morning peak</option><option value="midday">Midday</option><option value="evening_peak" selected>Evening peak</option><option value="night">Night</option></select></div>
+        <div><label for="weather">Weather scenario</label><select id="weather"><option value="clear" selected>Clear</option><option value="cloudy">Cloudy</option><option value="rain">Rain</option><option value="fog">Fog</option><option value="heavy_rain">Heavy rain</option></select></div></div>
+        <button id="dispatch-button" class="dispatch-button">Find fastest routes</button>
         <p id="form-message" class="form-message" role="status"></p>
       </section>
-
-      <section class="side-section hospitals-section">
-        <h2>Hospitals on the map</h2>
-        <div id="hospital-list" class="hospital-list"><span class="muted">Loading mapped places…</span></div>
-        <p class="hint">Capacity and current availability are unknown.</p>
-      </section>
-      <footer>Road map: OpenStreetMap contributors<br><small>Gulberg, Lahore</small></footer>
+      <section class="side-section small-note"><h2>What the estimate means</h2><p>Travel times use historical zone-pair data where a road mapping is defensible. Unmapped roads keep their OSM speed estimate. This is not live traffic.</p></section>
+      <footer>Road network: OpenStreetMap contributors<br><small>Gulberg study area · Lahore</small></footer>
     </aside>
-
     <main class="map-panel">
-      <header class="map-heading">
-        <div><span class="eyebrow">GULBERG, LAHORE</span><h1>Emergency route plan</h1><p id="map-instruction">Choose locations, then calculate both journeys.</p></div>
-        <div class="map-actions"><span id="map-coverage">Loading mapped roads…</span><button id="fit-map-button" class="secondary-button">Fit map</button></div>
-      </header>
-      <section class="map-card" aria-label="Gulberg road map">
-        <div id="map" aria-label="Interactive map of Gulberg Lahore"></div>
-        <div class="map-legend" aria-label="Map legend">
-          <span><i class="legend-line road-normal"></i>Normal road</span>
-          <span><i class="legend-line road-congested"></i>Congested road</span>
-          <span><i class="legend-line road-blocked"></i>Blocked road</span>
-          <span><i class="legend-line road-unknown"></i>Condition unknown</span>
-          <span><i class="legend-line response-line"></i>Ambulance → incident</span>
-          <span><i class="legend-line hospital-line"></i>Incident → hospital</span>
-          <span><i class="legend-marker ambulance-legend">A</i>Ambulance</span>
-          <span><i class="legend-marker incident-legend">!</i>Incident</span>
-          <span><i class="legend-marker hospital-legend">+</i>Hospital</span>
-        </div>
-      </section>
-      <footer class="map-footer">Estimated travel times use OSM road speed data. Current traffic observations are shown only when a verified feed is available. <span>© OpenStreetMap contributors</span></footer>
+      <header class="map-heading"><div><span class="eyebrow">LAHORE · CANDIDATE A</span><h1>Emergency route plan</h1><p id="map-instruction">Set locations or use the suggested defaults, then calculate.</p></div><div class="map-actions"><span id="map-coverage">Loading road network…</span><button id="fit-map-button" class="secondary-button">Fit study area</button></div></header>
+      <section class="map-card"><div id="map" aria-label="Interactive OpenStreetMap road network"></div><div class="map-legend">
+        <span><i class="legend-line road-normal"></i>Zone road</span><span><i class="legend-line road-unknown"></i>Context road</span><span><i class="legend-line zone-boundary"></i>Zone boundary</span>
+        <span><i class="legend-line response-line"></i>Ambulance → incident</span><span><i class="legend-line hospital-line"></i>Incident → hospital</span>
+        <span><i class="legend-marker ambulance-legend">A</i>Ambulance</span><span><i class="legend-marker incident-legend">!</i>Incident</span><span><i class="legend-marker hospital-legend">+</i>Recommended hospital</span>
+      </div></section>
+      <footer class="map-footer">Historical-data-based travel-time estimates · not live traffic <span>© OpenStreetMap contributors</span></footer>
     </main>
-
     <aside class="details-panel">
-      <header class="details-heading"><div><span class="eyebrow">CURRENT PLAN</span><h2>Journey details</h2></div><span id="mission-status" class="mission-status">WAITING</span></header>
-
-      <section class="leg-card response-card">
-        <h3><span class="leg-number blue-number">1</span> Ambulance → incident</h3>
-        <p id="response-nodes" class="node-pair">Choose locations to begin.</p>
-        <div class="metrics"><div><small>EST. TIME</small><strong id="response-time">—</strong></div><div><small>DISTANCE</small><strong id="response-distance">—</strong></div></div>
-      </section>
-
-      <section class="leg-card hospital-card">
-        <h3><span class="leg-number green-number">2</span> Incident → hospital</h3>
-        <p id="hospital-name" class="hospital-name">Hospital will be selected after dispatch.</p>
-        <p id="hospital-nodes" class="node-pair">This route starts at the incident node.</p>
-        <div class="metrics"><div><small>EST. TIME</small><strong id="hospital-time">—</strong></div><div><small>DISTANCE</small><strong id="hospital-distance">—</strong></div></div>
-      </section>
-
-      <section class="traffic-card">
-        <div class="traffic-heading"><h3>Traffic information</h3><button id="refresh-button" class="refresh-button" title="Refresh traffic status">Refresh</button></div>
-        <strong id="traffic-headline">Checking traffic availability…</strong>
-        <p id="traffic-detail">Road conditions are not known until a verified provider supplies observations.</p>
-        <p id="traffic-last-update" class="muted">No live observation</p>
-        <div id="incident-list" class="incident-list"></div>
-      </section>
-
-      <p class="availability-note">Hospital capacity and operational availability are not provided by the map data.</p>
-      <div id="toast" class="toast" role="alert"></div>
+      <header class="details-heading"><div><span class="eyebrow">ROUTE SUMMARY</span><h2>Journey details</h2></div><span id="mission-status" class="mission-status">READY</span></header>
+      <section class="leg-card response-card"><h3><span class="leg-number blue-number">1</span> Ambulance → incident</h3><p id="response-nodes" class="node-pair">Awaiting route calculation.</p><div class="metrics"><div><small>EST. TIME</small><strong id="response-time">—</strong></div><div><small>DISTANCE</small><strong id="response-distance">—</strong></div></div></section>
+      <section class="leg-card hospital-card"><h3><span class="leg-number green-number">2</span> Incident → hospital</h3><p id="hospital-name" class="hospital-name">Fastest reachable hospital will be recommended.</p><p id="hospital-nodes" class="node-pair">This route begins at the incident.</p><div class="metrics"><div><small>EST. TIME</small><strong id="hospital-time">—</strong></div><div><small>DISTANCE</small><strong id="hospital-distance">—</strong></div></div></section>
+      <section class="total-card"><small>TOTAL ESTIMATED JOURNEY</small><strong id="total-time">—</strong><span id="total-distance">—</span></section>
+      <section class="traffic-card"><h3>Historical traffic context</h3><strong id="traffic-headline">Scenario not calculated</strong><p id="traffic-detail">Choose a time slot and weather scenario. Historical zone data is applied only where its mapping is defensible.</p><p id="traffic-last-update" class="muted">No live observations are used.</p></section>
+      <p class="availability-note">Hospital capacity and current availability are not available in the source data.</p><div id="toast" class="toast" role="alert"></div>
     </aside>
   </div>
-
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="/static/app.js?v=2"></script>
-</body>
-</html>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script src="/static/app.js?v=3"></script>
+</body></html>

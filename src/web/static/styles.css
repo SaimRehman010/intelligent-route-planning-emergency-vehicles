@@ -30,6 +30,7 @@ button { cursor: pointer; }
 .side-section label { display: block; margin: 14px 0 6px; color: #b8c5cf; font-size: 11px; font-weight: 650; }
 .side-section input, .side-section select { width: 100%; height: 37px; padding: 0 10px; border: 1px solid #3b5062; border-radius: 6px; outline: 0; color: #f0f4f7; background: #192f45; font-size: 11px; }
 .side-section input[readonly] { color: #e0e8ed; }
+.input-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .select-map-button { width: 100%; margin-top: 6px; padding: 7px 8px; border: 1px solid #42576a; border-radius: 6px; color: #c6d5df; background: transparent; text-align: left; font-size: 10px; }
 .select-map-button:hover, .select-map-button.selected { border-color: #76abd0; color: white; background: #203c55; }
 .hint { margin: 7px 0 0; color: #98aaba; font-size: 9px; line-height: 1.45; }
@@ -58,11 +59,16 @@ button { cursor: pointer; }
 .map-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend-line { display: inline-block; width: 20px; border-top: 3px solid; }
 .road-unknown { border-color: #8493a0; border-top-width: 2px; }
-.road-normal { border-color: #178753; }
+.road-normal { border-color: #445b6e; }
+.zone-boundary { border-color: #8797a5; border-top-width: 1px; border-top-style: dashed; }
 .road-congested { border-color: #e58a20; }
 .road-blocked { border-color: #912f35; }
 .response-line { border-color: var(--blue); }
 .hospital-line { border-color: var(--green); }
+.total-card { display: grid; gap: 5px; margin: 12px 0; padding: 14px; border-radius: 8px; color: #eaf3f7; background: #17364d; }
+.total-card small { color: #b6c8d3; font-size: 8px; font-weight: 700; letter-spacing: .7px; }
+.total-card strong { font-size: 22px; }
+.total-card span { color: #c4d3dc; font-size: 10px; }
 .legend-marker { display: inline-grid; width: 17px; height: 17px; place-items: center; border: 1px solid white; border-radius: 50%; color: white; font-size: 9px; font-style: normal; font-weight: 800; }
 .ambulance-legend { background: var(--blue); }
 .incident-legend { background: #d84d55; }
@@ -88,6 +94,8 @@ button { cursor: pointer; }
 .metrics strong { margin-top: 4px; color: #2b4254; font-size: 17px; }
 .metrics strong em { color: #72818d; font-size: 9px; font-style: normal; font-weight: 500; }
 .traffic-card { margin-top: 18px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: #f9fbfc; }
+.traffic-card h3 { margin: 0 0 10px; color: #30485b; font-size: 12px; }
+.small-note p { margin: 0; color: #aebdca; font-size: 10px; line-height: 1.6; }
 .traffic-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
 .traffic-card > strong { color: #42596b; font-size: 10px; }
 .traffic-card p { margin: 6px 0 0; color: #758591; font-size: 9px; line-height: 1.5; }

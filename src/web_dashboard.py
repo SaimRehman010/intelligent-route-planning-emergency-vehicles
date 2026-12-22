@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 import osmnx as ox
 from fastapi import FastAPI, HTTPException
@@ -19,6 +20,15 @@ from route_planning import plan_emergency_route, plan_leg, route_distance, route
 from services.traffic_providers import JsonTrafficFeedProvider, apply_live_observations
 from services.traffic_service import real_time_status
 from data.visualize_road_network import _edge_coordinates
+from emergency_dispatch import plan_emergency_dispatch, snap_to_road_node, DEFAULT_AMBULANCE, DEFAULT_INCIDENT
+from data.candidate_a_network import (
+    GRAPH_FILE as CANDIDATE_GRAPH_FILE, CORE_BOUNDS, make_core_and_context_polygons,
+    load_zone_polygons, download_candidate_graph,
+)
+from data.historical_congestion_lookup import build_historical_lookup
+from dataset_loader import load_lahore_traffic_data
+from data.places import HOSPITAL_CACHE
+from shapely.geometry import mapping
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +47,14 @@ class DispatchRequest(BaseModel):
     hospital_id: str | None = None
 
 
-def _feature_collection(graph):
+class CandidateDispatchRequest(BaseModel):
+    ambulance_location: MapPoint
+    incident_location: MapPoint
+    time_slot: Literal["morning_peak", "midday", "evening_peak", "night"] = "evening_peak"
+    weather_condition: Literal["clear", "cloudy", "rain", "fog", "heavy_rain"] = "clear"
+
+
+def _feature_collection(graph, zone_polygons=None, zone_names=None):
     """Build a cached GeoJSON road layer with one feature per physical link."""
     features = []
     seen = set()
@@ -66,6 +83,7 @@ def _feature_collection(graph):
             "geometry": {"type": "LineString", "coordinates": coordinates},
             "properties": {
                 "name": str(name),
+                "feature_type": "road",
                 "highway": str(highway),
                 "distance_m": float(data.get("distance_m", data.get("length", 0))),
                 "speed_kph": float(data.get("speed_kph", 0)),
@@ -75,6 +93,8 @@ def _feature_collection(graph):
                 "free_flow_time_min": float(data.get("normal_travel_time", 0)),
                 "traffic_status": str(data.get("condition", "normal"))
                 if data.get("traffic_source") else "unavailable",
+                "zone_ids": str(data.get("zone_ids", "")),
+                "is_context_road": str(data.get("is_context_road", "false")).lower() == "true",
                 "traffic_source": str(data.get("traffic_source", "no road-level observation mapped")),
                 "traffic_observed_at": data.get("traffic_observed_at"),
                 "traffic_speed_kph": data.get("observed_speed_kph"),
@@ -96,6 +116,21 @@ def _feature_collection(graph):
                 "street_count": int(data.get("street_count", 0)),
             },
         })
+    if zone_polygons:
+        _core, context = make_core_and_context_polygons()
+        for zone_id, polygon in zone_polygons.items():
+            clipped = polygon.intersection(context)
+            if clipped.is_empty:
+                continue
+            features.append({
+                "type": "Feature", "geometry": mapping(clipped),
+                "properties": {"feature_type": "zone", "zone_id": int(zone_id),
+                               "name": (zone_names or {}).get(zone_id, f"Zone {zone_id}")},
+            })
+        west, south, east, north = CORE_BOUNDS
+        from shapely.geometry import box
+        features.append({"type": "Feature", "geometry": mapping(box(west, south, east, north)),
+                         "properties": {"feature_type": "study_area", "name": "Candidate A core"}})
     return {"type": "FeatureCollection", "features": features}
 
 
@@ -147,17 +182,37 @@ def _route_summary(graph, route, expanded=0):
     }
 
 
-def create_app(graph=None, hospitals=None, traffic_provider=None):
+def create_app(graph=None, hospitals=None, traffic_provider=None, candidate_mode=None):
     """Create the dashboard app; graph/hospital parameters help offline tests."""
+    if candidate_mode is None:
+        candidate_mode = graph is None
 
     @asynccontextmanager
     async def lifespan(application):
         if application.state.graph is None:
-            application.state.graph = load_road_network()
+            if application.state.candidate_mode:
+                if not CANDIDATE_GRAPH_FILE.is_file():
+                    download_candidate_graph()
+                application.state.graph = ox.io.load_graphml(CANDIDATE_GRAPH_FILE)
+            else:
+                application.state.graph = load_road_network()
         if application.state.hospitals is None:
-            application.state.hospitals = load_hospitals(application.state.graph)
+            if application.state.candidate_mode:
+                application.state.hospitals = json.loads(HOSPITAL_CACHE.read_text(encoding="utf-8"))
+            else:
+                application.state.hospitals = load_hospitals(application.state.graph)
+        if application.state.candidate_mode:
+            data = load_lahore_traffic_data()
+            application.state.historical_lookup = build_historical_lookup(data)
+            application.state.zone_polygons, application.state.zone_names, _ = load_zone_polygons()
+            application.state.default_ambulance = DEFAULT_AMBULANCE
+            application.state.default_incident = DEFAULT_INCIDENT
+            application.state.network_geojson = _feature_collection(
+                application.state.graph, application.state.zone_polygons, application.state.zone_names
+            )
+        else:
+            application.state.network_geojson = _feature_collection(application.state.graph)
         application.state.positions = graph_positions(application.state.graph)
-        application.state.network_geojson = _feature_collection(application.state.graph)
         application.state.network_geojson_json = json.dumps(
             application.state.network_geojson, separators=(",", ":")
         ).encode("utf-8")
@@ -175,7 +230,7 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
             "incidents": [],
             "changed": False,
         }
-        if application.state.traffic_provider.configured:
+        if not application.state.candidate_mode and application.state.traffic_provider.configured:
             refresh_traffic_graph()
         yield
 
@@ -190,6 +245,7 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
     application.state.graph = graph
     application.state.hospitals = hospitals
     application.state.traffic_provider = traffic_provider
+    application.state.candidate_mode = bool(candidate_mode)
     application.mount("/static", StaticFiles(directory=WEB_FOLDER / "static"), name="static")
 
     def refresh_traffic_graph(force=False):
@@ -235,6 +291,22 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
     def health():
         road_graph = application.state.graph
         summary = application.state.graph_summary
+        if application.state.candidate_mode:
+            start = snap_to_road_node(road_graph, application.state.default_ambulance)
+            incident = snap_to_road_node(road_graph, application.state.default_incident)
+            return {
+                "status": "ok", "map_loaded": True,
+                "graph_nodes": road_graph.number_of_nodes(),
+                "road_segments": road_graph.number_of_edges(),
+                "default_start_node": int(start["node"]),
+                "default_start_latitude": start["latitude"],
+                "default_start_longitude": start["longitude"],
+                "default_emergency_node": int(incident["node"]),
+                "default_emergency_latitude": incident["latitude"],
+                "default_emergency_longitude": incident["longitude"],
+                "traffic_source": "historical dataset-based estimate; not live",
+                "last_traffic_observation": None,
+            }
         start_node = int(road_graph.graph["demo_start_node"])
         emergency_node = int(road_graph.graph["demo_destination_node"])
         start_point = road_graph.nodes[start_node]
@@ -276,11 +348,12 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
             float(node_data["y"]),
             float(node_data["x"]),
         ))
-        if distance > MAX_SNAP_DISTANCE_METERS:
+        max_snap_distance = 250 if application.state.candidate_mode else MAX_SNAP_DISTANCE_METERS
+        if distance > max_snap_distance:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"That point is {distance:.0f} m from the road graph. "
+                    f"That point is {distance:.0f} m from the road graph "
                     "Choose a road within the mapped Gulberg area."
                 ),
             )
@@ -293,6 +366,13 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
 
     @application.get("/api/hospitals")
     def hospitals_endpoint():
+        if application.state.candidate_mode:
+            return {"source": "OpenStreetMap place cache", "availability_source": None,
+                    "hospitals": [{"id": str(item.get("id", item.get("osm_id", item.get("name")))),
+                                   "name": item.get("name", "Candidate hospital"),
+                                   "latitude": item["latitude"], "longitude": item["longitude"]}
+                                  for item in application.state.hospitals],
+                    "note": "Capacity and current availability are unknown."}
         return {
             "source": "OpenStreetMap via Nominatim",
             "availability_source": None,
@@ -452,6 +532,73 @@ def create_app(graph=None, hospitals=None, traffic_provider=None):
     @application.post("/api/dispatch")
     def dispatch_endpoint(request: DispatchRequest):
         return dispatch(request)
+
+    @application.post("/api/candidate/dispatch")
+    def candidate_dispatch(request: CandidateDispatchRequest):
+        if not application.state.candidate_mode:
+            raise HTTPException(status_code=404, detail="Candidate A dispatch is not enabled.")
+        result = plan_emergency_dispatch(
+            application.state.graph, application.state.historical_lookup,
+            application.state.zone_polygons,
+            request.ambulance_location.model_dump(), request.incident_location.model_dump(),
+            application.state.hospitals, request.time_slot, request.weather_condition,
+        )
+        if not result.get("success"):
+            return {"success": False, "message": result.get("message", "No route found."),
+                    "response_route": None, "hospital_route": None}
+
+        def summarize(leg):
+            coordinates = []
+            for path_edge in leg["path_edges"]:
+                start = path_edge["start_node"]
+                end = path_edge["end_node"]
+                key = path_edge["edge_key"]
+                edge = application.state.graph.get_edge_data(start, end, key)
+                if edge is None:
+                    continue
+                segment = _edge_coordinates(application.state.graph, start, end, edge)
+                points = [[float(lat), float(lon)] for lon, lat in segment]
+                if coordinates and points and coordinates[-1] == points[0]:
+                    coordinates.extend(points[1:])
+                else:
+                    coordinates.extend(points)
+            if not leg["path_edges"] and leg["path_nodes"]:
+                node = application.state.graph.nodes[leg["path_nodes"][0]]
+                coordinates = [[float(node["y"]), float(node["x"])]]
+            return {"path": [int(node) for node in leg["path_nodes"]],
+                    "coordinates": coordinates,
+                    "start_node": int(leg["path_nodes"][0]),
+                    "destination_node": int(leg["path_nodes"][-1]),
+                    "distance_km": leg["distance_km"],
+                    "travel_time_min": leg["travel_time_min"],
+                    "expanded_nodes": leg["expanded_nodes"]}
+
+        response = summarize(result["response_leg"])
+        hospital_leg = summarize(result["incident_to_hospital_leg"])
+        selected = result["recommended_hospital"]
+        hospital = {"id": str(selected.get("id", selected.get("osm_id", selected.get("name")))),
+                    "name": selected.get("name", "Candidate hospital"),
+                    "latitude": float(selected["latitude"]),
+                    "longitude": float(selected["longitude"]),
+                    "access_node": int(result["incident_to_hospital_leg"]["path_nodes"][-1])}
+        adjusted_edges = sum(
+            1 for leg in (result["response_leg"], result["incident_to_hospital_leg"])
+            for path_edge in leg["path_edges"]
+            if float(path_edge.get("congestion_multiplier", 1.0)) != 1.0
+        )
+        return {"success": True, "message": result["message"],
+                "response_route": response, "hospital_route": hospital_leg,
+                "selected_hospital": hospital, "recommended_hospital": hospital,
+                "hospital_options": [{"name": option["hospital_name"],
+                                      "travel_time_min": option["travel_time_min"],
+                                      "distance_km": option["distance_km"]}
+                                     for option in result["hospital_options"]],
+                "total_distance_km": result["total_distance_km"],
+                "total_estimated_travel_time_min": result["total_estimated_travel_time_min"],
+                "time_slot": result["time_slot"], "weather_condition": result["weather_condition"],
+                "historical_adjusted_route_edges": adjusted_edges,
+                "traffic_context": result["traffic_context"],
+                "traffic_source": "HaajraMumtaz/LahoreTrafficData historical zone-pair data; not live"}
 
     @application.post("/api/route/recalculate")
     def recalculate_endpoint(request: DispatchRequest):
