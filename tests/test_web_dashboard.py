@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import networkx as nx
+from shapely.geometry import LineString, box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -15,7 +16,10 @@ from data.places import load_hospitals
 from data.road_network import load_road_network
 from route_planning import route_distance, route_time
 from web_dashboard import create_app
-from data.candidate_a_network import CORE_BOUNDS, ZONE_IDS, edge_zone_ids, load_zone_polygons, validate_graph
+from data.candidate_a_network import (
+    CORE_BOUNDS, ZONE_IDS, edge_zone_ids, load_candidate_graph,
+    load_zone_polygons, validate_graph,
+)
 from dataset_loader import load_lahore_traffic_data
 
 
@@ -226,6 +230,29 @@ class CandidateDashboardTests(unittest.TestCase):
         self.assertGreater(report["parallel_directed_endpoint_pairs"], 0)
         self.assertTrue(all(report["zone_counts"][zone]["physical_roads"] > 0 for zone in ZONE_IDS))
         self.assertTrue(all(check["reachable"] for check in report["path_checks"]))
+
+    def test_fresh_candidate_graph_is_saved_and_reused_as_graphml(self):
+        import tempfile
+        from unittest.mock import patch
+
+        source_graph = nx.MultiDiGraph(crs="epsg:4326")
+        source_graph.add_node(1, x=74.0, y=31.0)
+        source_graph.add_node(2, x=74.001, y=31.0)
+        source_graph.add_edge(
+            1, 2, key=0, length=100.0, highway="residential",
+            geometry=LineString([(74.0, 31.0), (74.001, 31.0)]),
+        )
+        zones = {8: box(73.999, 30.999, 74.002, 31.001)}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            graph_file = Path(temp_dir) / "candidate.graphml"
+            with patch("data.candidate_a_network.download_candidate_graph", return_value=source_graph) as download:
+                created = load_candidate_graph(graph_file, zones)
+                reopened = load_candidate_graph(graph_file, zones)
+            self.assertEqual(download.call_count, 1)
+            self.assertTrue(graph_file.is_file())
+            self.assertTrue(created[1][2][0]["is_context_road"] is False)
+            self.assertFalse(reopened[1][2][0]["is_context_road"])
+            self.assertIsInstance(reopened[1][2][0]["road_length_m"], float)
 
     def test_dataset_zone_ids_match_zone_geojson_and_missing_filter_is_rejected(self):
         data = load_lahore_traffic_data()

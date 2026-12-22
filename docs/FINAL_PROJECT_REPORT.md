@@ -1,136 +1,237 @@
-# Intelligent Emergency Route Planning for Gulberg, Lahore
+# Final Project Report: Intelligent Emergency Route Planning System
 
-**Academic project report**
-**Study area:** Gulberg, Lahore, Pakistan
+**Course level:** Computer Science undergraduate project
+**Study area:** Candidate A, Gulberg, Lahore, Pakistan
+**Route method:** A* search on a directed OpenStreetMap graph
 
 ## 1. Introduction
 
-This project demonstrates how an AI search algorithm can plan an ambulance journey through a real mapped road network. The local dashboard uses OpenStreetMap roads around Liberty Market, Lahore, and the A* algorithm to calculate the ambulance's route to an incident and a second route from the incident to a hospital.
+An emergency vehicle must reach an incident quickly while following the road network. The shortest route by distance is not always the fastest route, and a one-way street cannot be travelled in both directions. This project builds an educational route-planning system using real mapped roads in Gulberg, Lahore. It calculates an ambulance route to an incident and recommends a reachable hospital by estimated travel time.
 
 ## 2. Problem statement
 
-Given an ambulance road node, an incident road node, and a set of mapped hospitals, find a low estimated-travel-time route for each leg. The system must obey one-way streets, avoid blocked links, select only reachable hospitals, and make the selected hospital and transport route agree.
+Given an ambulance location, an incident location, a directed road graph, and candidate hospitals, find a route with the lowest estimated travel time. Preserve one-way restrictions and parallel roads, do not use blocked edges, and make the second route end at the hospital selected by the system.
 
 ## 3. Objectives
 
-- Build a directed geographical road graph from OpenStreetMap data.
-- Use A* to minimize estimated road travel time.
-- Snap selected map locations to road nodes.
-- Recommend the reachable hospital with the lowest estimated incident-to-hospital time.
-- Allow a manual choice of another reachable mapped hospital.
-- Show both route geometries and their distance/time on one map.
-- Keep historical traffic, simulated conditions, and live observations distinguishable.
+- Obtain and cache a small real-world driving network.
+- Model road intersections as nodes and directed road segments as edges.
+- Store road length, speed information, and base travel-time estimates.
+- Use A* to plan ambulance-to-incident and incident-to-hospital routes.
+- Use historical traffic data only when its zone-level mapping to an edge is defensible.
+- Recommend the reachable candidate hospital with the lowest estimated route time.
+- Present both route legs, locations, distances, and times in a simple dashboard.
 
 ## 4. Scope
 
-The project is a local educational prototype. It supports a Gulberg road graph, map selection, two-leg route planning, hospital selection, basic traffic status, and separate historical data analysis. It does not connect to real ambulance GPS, emergency dispatch operations, patient triage, hospital capacity, or a verified live traffic service.
+The application is a local academic prototype. It uses OSM road and place data, an interactive map, a historical dataset, and A*. It does not control an ambulance or connect to an emergency dispatch service. No verified live traffic provider, ambulance GPS, patient information, hospital capacity, or hospital availability is connected.
 
-## 5. Literature and data sources
+## 5. Data sources and licenses
 
-The road network comes from OpenStreetMap through OSMnx. The map is centered on Liberty Market with a requested 2,500 m radius. The cached graph used by this project contains 4,320 road nodes and 10,785 directed edge instances. These are community map records, not a government road inventory. The dashboard also uses two hospital places found through OpenStreetMap/Nominatim.
+### OpenStreetMap
 
-Historical data is loaded from Hugging Face dataset `HaajraMumtaz/LahoreTrafficData`. External references: [OpenStreetMap](https://www.openstreetmap.org/), [OSMnx documentation](https://osmnx.readthedocs.io/), [Lahore traffic dataset](https://huggingface.co/datasets/HaajraMumtaz/LahoreTrafficData).
+OSMnx obtains the driving graph from OpenStreetMap. The network and mapped hospital places are community-maintained and can be incomplete or out of date. OSM data is licensed under the [Open Database License (ODbL)](https://www.openstreetmap.org/copyright); maps and derived materials should credit OpenStreetMap contributors.
+
+### Historical traffic dataset
+
+The project loads [`HaajraMumtaz/LahoreTrafficData`](https://huggingface.co/datasets/HaajraMumtaz/LahoreTrafficData) through Hugging Face Datasets and converts the train split to a Pandas DataFrame. The inspected, cleaned split contains 8,500 records. Its fields include origin/destination zones, road type, speed limit, distance, weather, time slot, and congestion multiplier. The dataset card states an Apache-2.0 license.
+
+The dataset uses zone IDs that match the `zoneId` field in its companion GeoJSON. A record describes a zone-to-zone trip; it does not name an OSM road way or edge. This is why historical data is not applied to every road inside a zone. Local Kaggle datasets, if present, are not used by the active Candidate A dispatcher without a verified road-ID crosswalk.
 
 ## 6. PEAS description
 
-| PEAS part | Project description |
+| PEAS element | Description |
 |---|---|
-| Performance | Find connected routes with low estimated travel time; avoid blocked roads; show route endpoints and time clearly. |
-| Environment | Directed Gulberg road graph, ambulance start, incident, hospitals, and available road conditions. |
-| Actuators | Display the ambulance route, hospital route, ETA/distance, and recommended/selected hospital. |
-| Sensors | User map clicks, OSM road/place attributes, and any validated optional traffic-feed records. |
+| **Performance** | Find reachable low-time routes; respect road direction and closures; match the selected hospital to the second route; report estimated time and distance. |
+| **Environment** | Candidate A OSM road graph, selected zone polygons, ambulance location, incident, and candidate hospitals. |
+| **Actuators** | Return A* routes and show route lines, markers, hospital recommendation, distance, and estimated time. |
+| **Sensors** | User-selected coordinates, OSM road/place data, and historical zone-pair records. No live traffic observation is connected. |
 
 ## 7. Intelligent agent design
 
-The application is a goal-based planning agent. It receives road-node goals, explores reachable links with A*, and returns paths with accumulated estimated travel time. It compares each hospital route from the incident and selects the lowest-cost reachable one. It can recalculate after the user changes a location or hospital, or after a validated traffic update changes edge costs. It does not observe or control a physical ambulance.
+The system is a goal-based planning agent. The user supplies an ambulance start and incident goal. The agent maps both coordinates to nearby road nodes, calculates a route using edge time costs, and checks hospitals from the incident. It recommends the reachable hospital with the lowest estimated route time, then calculates the route to that hospital’s exact road access node. The agent plans routes; it does not control a physical ambulance.
 
 ## 8. Environment characteristics
 
-The road graph is discrete, geographical, and directed. The base road topology changes infrequently, but traffic costs and closures can change. The real-world environment is partially observable because OpenStreetMap and an optional feed do not provide complete current road status. Travel times are estimates and can differ from actual emergency travel.
+The planning environment is:
 
-## 9. Geographical graph representation
+- **Discrete:** the search moves between graph nodes.
+- **Geographical:** nodes carry longitude and latitude, and edges follow OSM road geometry.
+- **Directed:** road travel direction is represented.
+- **Nondeterministic in real life:** actual travel times can differ from estimates.
+- **Partially observable:** OSM tags do not report all current conditions, and no live feed is configured.
+- **Mostly static in this prototype:** the cached road network is stable for a run. Historical scenario selection changes the contextual cost where a mapping is valid; it does not supply current traffic.
 
-NetworkX stores the map as a directed `MultiDiGraph`. Each node represents an OSM road point and includes longitude/latitude. Directed edges represent road segments and contain distance, estimated travel time, road name/type, speed source, and direction metadata. Parallel edges are preserved. Search follows outgoing edges only; blocked edges are skipped. A* uses the least-time open parallel segment between two consecutive nodes.
+## 9. Study area and graph representation
 
-## 10. OSMnx and OpenStreetMap integration
+Candidate A is the approved WGS84 core rectangle:
 
-`src/data/road_network.py` loads the GraphML cache or retrieves the Liberty Market drive graph with OSMnx. It derives distance and free-flow time, preserves direction, and distinguishes OSM `maxspeed` tags from OSMnx estimates. Most edges do not contain a posted speed tag, so their speed and travel time are estimates. The dashboard and command-line map use actual OSM road geometry where available.
+- West: `74.319185`
+- East: `74.355856`
+- South: `31.507129`
+- North: `31.534385`
+- Core area: approximately `10.52 km²`
+- Download context: approximately `250 m` around the core
 
-## 11. Historical Lahore traffic dataset
+The study area was chosen as a compact demonstration region that includes representative road coverage from all six selected traffic zones without downloading their entire, much larger union. The original zone polygons remain separate from the rectangle. Zone 8 is not assumed to represent all of Gulberg.
 
-`src/dataset_loader.py` loads the Hugging Face dataset, validates its fields, and converts it to Pandas for analysis. The inspected dataset has 8,500 records, of which 722 touch zone 9, identified as Central Gulberg in its companion geography. It contains origin and destination zones plus road/context information. It does not identify which individual OSM links a record describes.
+The selected zone IDs and names from the source GeoJSON are:
 
-Local Kaggle datasets are retained as source material and are not edited or uploaded. Their junction or incident identifiers do not provide a defensible crosswalk to these OSM road edges. Historical outputs therefore remain separate from dispatch edge weights.
+| ID | Source name |
+|---:|---|
+| 8 | Gullberg, cantt |
+| 2 | modelTown,FaisalTown, GardenTown, KotLakhpat, PindiRajputan |
+| 6 | ferozepur spine |
+| 23 | canal road |
+| 9 | central gulberg |
+| 19 | Ichra-kalma |
 
-## 12. Traffic processing
+NetworkX represents roads as a directed `MultiDiGraph`. Multiple directed edges can connect the same pair of nodes, so a `MultiDiGraph` preserves parallel links rather than collapsing them. The extracted graph contains **2,017 nodes**, **4,960 directed edges**, and **2,791 direction-independent physical road signatures**. It has **16 parallel directed endpoint pairs** and **622 one-way-tagged directed edges**. There are **4 weakly connected components**; the largest has **2,001 nodes**. The components are retained and reported.
 
-The historical analysis in `src/data/historical_traffic.py` summarizes zone-level records and derived trip-time estimates. It is a separate analysis, not current road speed data. `src/road_conditions.py` provides a small helper for normal, congested, and blocked test scenarios. Congestion multiplies the base edge time by 1.5; a blocked edge cannot be used by A*.
+Road membership is computed by intersecting each road geometry with each original zone polygon. A road can belong to more than one zone. The Candidate A validation compared the stored membership against geometry intersections for the cached edges; no mismatch was found. There are **93 physical context-road signatures** outside all six polygons.
 
-The optional JSON provider in `src/services/traffic_providers.py` validates source, timestamp, condition, numeric value, and exact OSM way ID before changing an edge. Invalid or unmatched observations do not alter road costs. The current installation has no live feed configured.
+![Candidate A OSM road network and six-zone boundaries](../output/phase2_candidate_a_road_network.png)
 
-## 13. Machine-learning experiment
+## 10. Road attributes and base travel time
 
-The earlier optional machine-learning experiments were removed to keep this version focused on route planning and historical data inspection. No model is trained or used by the dispatch application. The historical dataset's zone records are not mapped to individual roads, so using its congestion multiplier as an edge cost would imply an unsupported relationship.
+Every directed road edge preserves OSM geometry and available name, highway, way ID, and one-way tags. Positive road lengths are measured or read from OSM. A parseable `maxspeed` is used where present. When it is absent, a simple documented highway-type fallback estimates a speed.
 
-## 14. Real-time traffic integration
+In the validated snapshot, **4,738 of 4,960 directed edges (95.5%)** required estimated speeds, and **2,978 (60.0%)** lacked a road name. No invalid or non-positive length or estimated speed was found. A fallback speed is an estimate; it is not represented as a posted speed limit.
 
-An optional provider-neutral JSON adapter remains for a source that is authorized and reports exact OSM way identifiers or a documented crosswalk. It checks observation freshness and values, stores source/time information, and can apply verified closures to matching directed links. No such provider is configured in the current project. The dashboard reports traffic unavailable and uses estimated OSM free-flow travel times.
+The base travel-time formula is:
 
-## 15. A* algorithm
+```text
+base_time_min = (road_length_m / 1000) / estimated_speed_kmh * 60
+```
 
-A* uses `f(n) = g(n) + h(n)`. `g(n)` is the accumulated estimated travel time. `h(n)` is the great-circle distance to the goal multiplied by the smallest valid edge travel-time-per-distance ratio. The straight-line distance is no greater than the road distance, and the ratio is a lower bound derived from the graph, so the heuristic does not overestimate. If the graph lacks valid coordinates, distance, or costs, A* uses a zero heuristic, retaining optimality while providing less guidance.
+## 11. Historical traffic processing
 
-The same A* implementation plans the first leg, every hospital candidate, and the selected second leg. No BFS or UCS/Dijkstra implementation remains in the active source tree.
+`src/data/historical_congestion_lookup.py` groups records by origin zone, destination zone, time slot, and weather. It stores median congestion multipliers and observation counts. If a requested combination is missing, the lookup tries, in order:
 
-## 16. Hospital selection and the two route legs
+1. Exact zone pair, time slot, and weather.
+2. Zone pair and time slot.
+3. Zone pair.
+4. Overall historical median.
+5. Neutral multiplier `1.0` if no data is available.
 
-The backend maps each hospital's actual OSM place coordinates to its nearest road-access node. Hospital coordinates and graph node IDs are different values; the mapped access node is stored with each place. The dispatcher runs A* from the incident node to every reachable hospital access node, sorts routes by estimated time, and recommends the fastest. If the user selects a hospital ID, the backend retrieves that exact option and uses its route. The second route therefore starts at the selected incident node and ends at that hospital's exact access node.
+The selected time slot and weather are applied consistently to both route legs. The mapping step is conservative: an edge must have a suitable, unambiguous geometry-based zone-pair relationship. Ambiguous or context roads keep multiplier `1.0`. Same-zone roads also remain neutral when the source does not contain a supported same-zone pair.
 
-## 17. Route visualization
+For an eligible edge:
 
-`src/data/visualize_road_network.py` and the Leaflet dashboard draw route edges using OSM road geometry, not straight lines between locations. The response path is blue. The incident-to-hospital path is green. The hospital marker is placed on its road-access node so the route ends at that marker; the popup states the distance from the mapped place to road access. The map fits both route bounds.
+```text
+historical_context_time_min = base_time_min * median_congestion_multiplier
+```
 
-## 18. System architecture
+The original base time is not overwritten. The dataset does not measure current traffic on a road; these costs are historical context only.
 
-1. `src/data/road_network.py` loads the directed road graph.
-2. `src/data/places.py` loads OSM hospital records and maps them to road nodes.
-3. `src/astar.py` runs A*; `src/route_planning.py` plans each route leg and compares hospital times.
-4. `src/web_dashboard.py` validates requests and returns route paths/coordinates.
-5. `src/web/` provides the HTML, CSS, JavaScript, and Leaflet map.
-6. `src/dataset_loader.py` and `src/data/historical_traffic.py` handle historical data separately.
-7. `tests/` checks A*, road direction/conditions, two-leg dispatch, and provider validation.
+## 12. A* algorithm
 
-## 19. Interface explanation
+A* ranks the frontier using:
 
-The simple dashboard has controls for ambulance location, incident location, and hospital choice; a dispatch button; a central interactive map; route distance/time for each leg; a reachable-hospital list; and a basic traffic-status card. Selecting a map point snaps it to the nearest suitable road node. Changing either location recalculates both legs. Changing the hospital choice recalculates the second leg. Old route lines are cleared while a new request is being processed.
+```text
+f(n) = g(n) + h(n)
+```
 
-![Desktop dashboard](../screenshots/phase6-dashboard-desktop.jpg)
+- `g(n)` is the accumulated estimated travel time from the start node to `n`.
+- `h(n)` is a lower-bound estimate of travel time from `n` to the goal.
+- `f(n)` is the estimated total cost through `n`.
 
-![Narrow dashboard layout](../screenshots/phase6-dashboard-mobile.jpg)
+The heuristic uses great-circle distance and a safe lower-bound speed derived from usable graph edges. Straight-line distance cannot be longer than road distance, and the chosen speed is a valid upper limit on effective speed from the graph, so the estimate cannot overstate remaining time. If that bound cannot be established, A* uses `h(n)=0` and retains optimality with less search guidance.
 
-## 20. Experimental scenarios
+For each directed neighbor pair, the algorithm chooses the least-cost usable parallel edge. It does not reverse one-way links. Blocked links are not expanded. If the goal cannot be reached, the API returns a clear no-route result.
 
-Automated dispatch tests cover: routes to Hospital A and Hospital B; an unreachable fastest hospital; a changed incident; a changed manual hospital choice; and a blocked road with an available detour. Tests verify path start/end nodes, hospital identity, path connectivity, travel time, distance, and that blocked links are avoided. Additional tests check one-way roads, geographic snapping, map geometry, and invalid traffic records.
+## 13. Hospital selection logic
 
-## 21. Results
+Hospital records come from the project’s OSM/Nominatim place loader. Their coordinates are snapped to nearby road nodes. The system runs A* from the incident to every candidate hospital access node, removes unreachable candidates, and selects the smallest estimated travel-time result. It then returns that route without substituting another hospital. The response includes the selected hospital’s access node so it can be checked against the second route destination.
 
-The final simplified test suite is run with `python -m unittest discover -s tests -v`. Its exact result is recorded in [the current validation report](SYSTEM_VALIDATION.md). The six required dispatch scenarios must all pass before release. The map/API tests also verify that route coordinates begin/end at the corresponding graph nodes and that the frontend draws the two route legs with distinct colors.
+The tested default recommendation was United Christian Hospital. Its route time was about **2.736 minutes**, compared with about **2.877 minutes** for Amanat Eye Hospital. The system has no evidence about hospital operating status or capacity.
 
-Route travel times are model estimates from mapped distances and speed attributes. No observed response-time or live-traffic accuracy is claimed. The optional historical dataset is not used as an edge-level predictor.
+## 14. System architecture and workflow
 
-## 22. Limitations
+```mermaid
+flowchart TD
+    Input[Start, incident, time slot, weather] --> UI[Leaflet dashboard]
+    UI --> API[FastAPI request validation]
+    OSM[OSMnx driving graph and GraphML cache] --> Graph[Directed MultiDiGraph]
+    Zones[Six original zone polygons] --> Membership[Geometry-based road memberships]
+    Graph --> Membership
+    HF[Hugging Face dataset] --> Lookup[Pandas historical median lookup]
+    Membership --> Costs[Base time plus eligible historical context]
+    Lookup --> Costs
+    Costs --> Search[A* route service]
+    API --> Search
+    Search --> Response[Ambulance to incident]
+    Search --> Compare[Route to each candidate hospital]
+    Compare --> Hospital[Fastest reachable hospital]
+    Hospital --> Transport[Incident to exact selected access node]
+    Response --> API
+    Transport --> API
+    API --> UI
+```
 
-- No verified live Gulberg traffic feed is configured.
-- Most road speeds are estimates rather than posted limits or measured vehicle speeds.
-- Historical traffic records are zone-level and cannot be assigned to individual road edges with current identifiers.
-- Hospital capacity, current service status, and ambulance access beyond the nearest road node are unknown.
-- OSM locations and roads may be incomplete or outdated; map tiles require internet access.
-- The project is a university prototype, not an operational emergency-dispatch system.
+The implemented workflow is:
 
-## 23. Future improvements
+1. Load Candidate A from GraphML. On first run, download, annotate, and save it.
+2. Load the historical dataset through the existing Hugging Face loader.
+3. Load the original six zone polygons and use their geometry for memberships.
+4. Calculate base times, then apply a median multiplier only when mapping is defensible.
+5. Run A* from ambulance to incident.
+6. Run A* from incident to every candidate hospital.
+7. Select the reachable hospital with the smallest estimated travel time.
+8. Run/return the route to that exact selected hospital access node.
+9. Display both routes, estimates, scenario, and the historical/non-live status.
 
-The project could add an authorized road-level traffic source with verified OSM mapping, field calibration of travel-time estimates, and hospital status data if a reliable source becomes available. Any data integration should preserve provenance and test route selection with known cases.
+## 15. User interface
 
-## 24. Conclusion
+The FastAPI service serves an HTML/CSS/JavaScript dashboard with Leaflet. A user selects ambulance and incident points on the map, then chooses a time slot and weather scenario. The interface does not ask the user to choose an algorithm or hospital. It displays Candidate A roads, clipped views of the source zone boundaries, context roads, location markers, the two differently colored routes, each leg’s distance/time, the total, and the recommended hospital.
 
-The simplified application uses A* for both legs of a geographical emergency journey. It uses the exact selected hospital's road-access node as the second route destination, compares reachable hospitals by estimated travel time, and displays both routes along mapped road geometry. Historical traffic remains available for separate inspection, while unsupported predictions and live traffic claims are excluded from dispatch.
+## 16. Experimental results
+
+The default example uses Liberty Market as the ambulance location, the proposed Zone 2 coordinate as the incident, `evening_peak`, and `clear`.
+
+| Result | Measured output |
+|---|---:|
+| Ambulance to incident distance | 3.565 km |
+| Ambulance to incident estimated time | 5.386 min |
+| Recommended hospital | United Christian Hospital |
+| Incident to hospital distance | 2.080 km |
+| Incident to hospital estimated time | 2.736 min |
+| Total route distance | 5.645 km |
+| Total estimated time | 8.123 min |
+| Route edges with a non-neutral historical multiplier | 0 |
+
+The Phase 2 distance-only checks also found directed paths of **3.553 km** to the incident, **2.000 km** to Amanat Eye Hospital, and **1.871 km** to United Christian Hospital. Those distances differ from the dispatch values because A* minimizes estimated time, not road distance.
+
+Four requested time/weather scenarios were evaluated. The historical fallback counts changed, but the chosen routes and estimated route times did not change for this example. The route used no non-neutral historical multiplier. This is an actual limitation of the mapping coverage, not proof that historical conditions never matter elsewhere.
+
+![Actual Candidate A A* route example with selected hospital](../output/phase7_candidate_a_dispatch.png)
+
+## 17. Automated testing
+
+The current `unittest` suite contains **59 tests**. The final run and specific areas checked are recorded in [System validation](SYSTEM_VALIDATION.md). Checks cover:
+
+- Candidate A bounds, all six polygons, geometry-based memberships, road lengths/speeds, components, one-way links, and parallel edges.
+- GraphML cache generation and reuse, including custom numeric and boolean attribute types.
+- Dataset validation, zone ID compatibility, median/fallback behavior, time/weather categories, and missing combinations.
+- A* direction, optimal costs on tested graphs, blocked/unreachable routes, and hospital ranking.
+- Both route legs, exact selected-hospital endpoint, API validation, map data, and interface labels.
+
+The run used `MPLBACKEND=Agg`. `pip check`, JavaScript syntax checking, and Python bytecode compilation were also run. No machine-learning accuracy score is reported because the current dispatcher has no trained ML predictor.
+
+## 18. Limitations
+
+- No verified live traffic observations, ambulance GPS, real dispatch integration, or actual incident feed.
+- Zone-to-zone historical records lack individual road IDs. Many edges and tested route paths stay at base OSM estimates.
+- Most graph edges lack posted speed values; fallback speeds are assumptions documented by highway type.
+- The road graph has four weakly connected components. Some directed trips may have no path.
+- Hospital capacity, emergency capability, and current operational status are unknown.
+- OSM data and map tiles need internet access and can be incomplete or unavailable.
+- The incident is a proposed demonstration point, not a real emergency.
+
+## 19. Future work
+
+Future work could use an authorized road-level traffic source with a verified OSM way-ID crosswalk, update travel times from actual observations, and validate the estimates against measured trips. Hospital status and emergency-service integrations would require reliable official sources and permissions. These are not part of the current implementation.
+
+## 20. Conclusion
+
+The project demonstrates real-world route planning with a directed OSM road graph, one A* implementation, historical-data context, and automatic hospital selection. It keeps the distinction between base speed estimates, historical data, simulated test conditions, and live observations clear. Its results are useful for an academic demonstration, but they are not operational emergency ETAs.

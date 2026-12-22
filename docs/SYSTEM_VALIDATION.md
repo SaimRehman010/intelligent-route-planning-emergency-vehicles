@@ -1,74 +1,100 @@
 # System Validation Report
 
-**Project:** Intelligent Emergency Route Planning for Gulberg, Lahore
-**Validation date:** 20 December 2026
-**Result:** 46 automated tests passed.
-**Scope:** Cached OpenStreetMap road graph, A* route planning, emergency dispatch and two-leg route display.
+**Project:** Intelligent Emergency Route Planning System
+**Validation date:** 23 December 2026
+**Final automated result:** 59 tests passed, 0 failed
+**Scope:** Candidate A road graph, historical data, A* dispatch service, API, startup, and result/map contracts
 
-## Summary
+## 1. Road network
 
-The simplified project uses A* as its route planner. It finds an ambulance-to-incident route, then plans from the incident node to a reachable hospital access node. The fastest reachable hospital can be recommended automatically, or the operator can select one. The ambulance leg and hospital leg are drawn separately on the same map.
+The app loads the approved Candidate A boundary (west `74.319185`, east `74.355856`, south `31.507129`, north `31.534385`) plus approximately 250 m of context roads. Validation used the local OSMnx GraphML snapshot.
 
-The tested cached Gulberg road graph contains 4,320 road nodes and 5,876 physical road links. It is a directed OpenStreetMap drive graph. Estimated travel times use OSM road speed attributes and documented fallback estimates where tags are absent. No verified live traffic feed is configured, so the dashboard correctly reports that live traffic is unavailable.
+| Check | Measured result |
+|---|---:|
+| Graph type | Directed `MultiDiGraph` |
+| Nodes | 2,017 |
+| Directed edges | 4,960 |
+| Direction-independent physical road signatures | 2,791 |
+| Parallel directed endpoint pairs | 16 |
+| One-way-tagged directed edges | 622 |
+| Weakly connected components | 4 |
+| Nodes in largest weak component | 2,001 (99.21%) |
+| Context physical road signatures | 93 |
+| Invalid/non-positive lengths or speeds | 0 |
 
-## Automated tests
+All six original zones loaded: IDs **8, 2, 6, 23, 9, 19**. Each had at least one physical road signature. Every cached directed road’s saved zone set was compared with intersections between its geometry and the six source polygons; **0 membership mismatches** were found. Overlapping memberships are retained.
 
-The complete test command was:
+The three directed distance-only place checks were reachable:
 
-```powershell
-python -m unittest discover -s tests -v
-```
+| Directed trip | Road distance |
+|---|---:|
+| Liberty Market → proposed incident | 3.553 km |
+| Proposed incident → Amanat Eye Hospital | 2.000 km |
+| Proposed incident → United Christian Hospital | 1.871 km |
 
-Result: **46 tests passed in 74.539 seconds; no failures.**
+Of 4,960 directed edges, **4,738 (95.5%)** used an estimated rather than parseable tagged speed. **2,978 (60.0%)** lacked a road name. The documented fallback is not presented as a posted speed.
 
-Coverage included:
+## 2. Historical dataset
 
-- Cached road graph loading, coordinates, directed roads, positive distances and map route geometry.
-- A* travel-time route calculation and agreement with an independent Dijkstra/UCS cost check.
-- Admissibility of the geographic heuristic and handling of blocked edges.
-- Validated traffic source labels and graceful behavior when live traffic is unavailable.
-- Dispatch API and frontend assets.
-- Six two-leg dispatch cases: default hospital recommendation, selecting either hospital, fallback when a hospital is unreachable, changing the incident, and route recalculation after a road closure.
-- Route endpoints, selected hospital access node, travel time and distance.
+The Hugging Face loader returned **8,500 cleaned records**. All observed dataset zone IDs were present in the companion GeoJSON ID space, and the six selected IDs were present. Tests check positive-value cleaning, missing fields, median multiplier calculation, all lookup fallback levels, time-slot/weather selection, and neutral behavior when no usable combination exists.
 
-## Visual browser check
+The data identifies zone-to-zone records, not individual OSM road IDs. The dispatcher applies a non-neutral factor only when the edge’s geometry and endpoint zone memberships form an unambiguous mapping. Unsupported mappings stay neutral. Historical values are not described as live.
 
-The local dashboard was opened at `http://127.0.0.1:8001/` and the default dispatch was run. The map visibly drew the ambulance-to-incident route in blue and the incident-to-hospital route in green. The two journey cards showed:
+## 3. Routing and dispatch
 
-| Leg | Selected path endpoints | Estimated time | Distance |
-|---|---|---:|---:|
-| Ambulance → incident | `300852189 → 4086946395` | 3.9 min | 3.03 km |
-| Incident → United Christian Hospital | `4086946395 → 5843541873` | 2.5 min | 2.13 km |
+The suite checks directed paths, one-way links, parallel-edge selection, blocked/unreachable destinations, historical weights, hospital ranking, and exact route endpoints. Both candidate hospitals are evaluated. The selected hospital access node is checked against the destination node of the incident-to-hospital route.
 
-These are the dashboard's estimates for the cached OSM graph and its current speed assumptions, not live travel-time observations.
+The measured default dispatch used `evening_peak` and `clear`:
 
-## Scenario outcomes
+| Leg | Distance | Estimated travel time |
+|---|---:|---:|
+| Liberty Market → proposed incident | 3.565 km | 5.386 min |
+| Incident → United Christian Hospital | 2.080 km | 2.736 min |
+| **Combined** | **5.645 km** | **8.123 min** |
 
-- **Hospital recommendation:** The app selected the fastest reachable hospital for the incident in the tested default scenario.
-- **Manual hospital selection:** Selecting a different reachable hospital changed the exact second-leg destination and caused that leg to be recalculated.
-- **Hospital unreachable:** When a candidate hospital was disconnected, the app recommended the next reachable option.
-- **Incident changed:** Changing the incident caused both route legs to be planned again.
-- **Road closed:** A* avoided blocked road edges and selected an alternate path when one existed.
-- **No route:** The dispatch flow handles unreachable endpoints without reporting a successful route.
+United Christian Hospital was recommended over Amanat Eye Hospital (approximately **2.877 min** from the incident). The second route ended at United Christian Hospital’s access node. In this example, **0 route edges had a non-neutral historical multiplier**, so the route time used base road estimates for those links.
 
-## Current data and limitations
+Four time/weather combinations were executed. Their whole-graph lookup fallback counts differed, but the default selected paths and ETA did not. A unit routing test also confirms that a changed congestion multiplier can change route choice in a graph where it affects competing paths.
 
-- Road geometry is from the locally cached OpenStreetMap graph; map tiles require an internet connection in the browser.
-- Travel times are estimates based on OSM speed data or documented estimates, not observed current traffic.
-- The Lahore historical traffic dataset is not mapped to individual road edges and does not supply live observations. It is not used to assign road-specific current weights in this simplified application.
-- Hospital operational status and capacity are unknown and are not inferred.
-- Simulated conditions must remain clearly labelled as simulated; they are not presented as observations.
-- BFS, UCS, ML traffic prediction and algorithm comparison source modules were removed from the active application. A* is the emergency planner; UCS is used by tests as an independent cost check.
+## 4. Interface and startup checks
 
-## Startup and final checks
-
-Start from the project root using the virtual environment:
+The documented direct command was executed:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m uvicorn web_dashboard:app --app-dir src --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe .\src\web_dashboard.py
 ```
 
-Open `http://127.0.0.1:8000/`. If that port is already in use, choose another port, such as `8001`, and open the corresponding local address.
+The server completed startup using the Candidate A graph. `GET /api/health` returned 2,017 nodes and 4,960 directed edges. `GET /api/map/network` returned road, intersection, zone, and study-area features. A real `POST /api/candidate/dispatch` returned both routes, hospital options, selected-hospital access node, travel times, and the non-live traffic label.
 
-The full unit test suite passed. The dashboard was also exercised in a browser, where both route legs and their separate colors, markers, time and distance were confirmed visually.
+Dashboard source checks cover the time/weather controls, ambulance and incident marker classes, both route colors, historical-data label, and readable validation errors. A current live-browser screenshot was not captured in this validation run. The static route image in `../output/phase7_candidate_a_dispatch.png` was generated from the measured Candidate A dispatch output.
+
+## 5. Bugs found and fixed
+
+- Custom GraphML numeric edge fields could be strings; `validate_graph()` passed them directly to NetworkX and raised a type error. The validator now uses a numeric weight function that also handles parallel edges.
+- GraphML serialized `is_context_road` as text, where the string `"False"` is truthy. The candidate graph loader restores boolean and numeric types.
+- A fresh dashboard run could not import the dispatch service through the direct script entrypoint. Imports now support both module and direct-script execution.
+- A fresh clone had no Candidate A GraphML or hospital cache. Startup now builds and saves the Candidate A cache when absent and uses the existing hospital loader instead of requiring a pre-existing JSON file.
+- FastAPI validation details arrived as an array; the dashboard now turns them into readable input messages.
+
+## 6. Automated test and environment results
+
+Run from the project root:
+
+```powershell
+$env:MPLBACKEND = "Agg"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+node --check .\src\web\static\app.js
+.\.venv\Scripts\python.exe -m compileall -q src tests
+.\.venv\Scripts\python.exe -m pip check
+```
+
+The final complete suite ran **59 tests in 95.931 seconds: 59 passed, 0 failed**. JavaScript syntax checking and Python compilation passed. `pip check` reported no broken requirements. The tests printed an unauthenticated Hugging Face warning and expected mocked traffic-provider failure messages; neither was a test failure.
+
+## 7. Limitations
+
+- There is no verified live traffic feed or actual emergency service connection.
+- Most edges have estimated speeds; only a small number of edges can receive a defensible historical zone-pair context, and the default route had no non-neutral historical adjustment.
+- Four weak graph components remain. Some directed routes can be unreachable.
+- OSM hospital status, emergency capability, capacity, and availability are unknown.
+- OSM, Hugging Face, Nominatim, and map tiles may require internet access on a fresh clone.
+- No ML predictor or accuracy result is part of the current dispatcher.

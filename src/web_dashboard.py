@@ -22,13 +22,11 @@ from services.traffic_service import real_time_status
 from data.visualize_road_network import _edge_coordinates
 from emergency_dispatch import plan_emergency_dispatch, snap_to_road_node, DEFAULT_AMBULANCE, DEFAULT_INCIDENT
 from data.candidate_a_network import (
-    GRAPH_FILE as CANDIDATE_GRAPH_FILE, CORE_BOUNDS, make_core_and_context_polygons,
-    load_zone_polygons, download_candidate_graph,
-    normalize_graphml_road_attributes,
+    CORE_BOUNDS, make_core_and_context_polygons, load_zone_polygons,
+    load_candidate_graph,
 )
 from data.historical_congestion_lookup import build_historical_lookup
 from dataset_loader import load_lahore_traffic_data
-from data.places import HOSPITAL_CACHE
 from shapely.geometry import mapping
 
 
@@ -190,24 +188,20 @@ def create_app(graph=None, hospitals=None, traffic_provider=None, candidate_mode
 
     @asynccontextmanager
     async def lifespan(application):
+        if application.state.candidate_mode:
+            application.state.zone_polygons, application.state.zone_names, _ = load_zone_polygons()
         if application.state.graph is None:
             if application.state.candidate_mode:
-                if not CANDIDATE_GRAPH_FILE.is_file():
-                    download_candidate_graph()
-                application.state.graph = normalize_graphml_road_attributes(
-                    ox.io.load_graphml(CANDIDATE_GRAPH_FILE)
+                application.state.graph = load_candidate_graph(
+                    zone_polygons=application.state.zone_polygons
                 )
             else:
                 application.state.graph = load_road_network()
         if application.state.hospitals is None:
-            if application.state.candidate_mode:
-                application.state.hospitals = json.loads(HOSPITAL_CACHE.read_text(encoding="utf-8"))
-            else:
-                application.state.hospitals = load_hospitals(application.state.graph)
+            application.state.hospitals = load_hospitals(application.state.graph)
         if application.state.candidate_mode:
             data = load_lahore_traffic_data()
             application.state.historical_lookup = build_historical_lookup(data)
-            application.state.zone_polygons, application.state.zone_names, _ = load_zone_polygons()
             application.state.default_ambulance = DEFAULT_AMBULANCE
             application.state.default_incident = DEFAULT_INCIDENT
             application.state.network_geojson = _feature_collection(

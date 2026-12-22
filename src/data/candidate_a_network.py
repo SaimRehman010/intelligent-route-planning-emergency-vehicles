@@ -312,6 +312,20 @@ def normalize_graphml_road_attributes(graph):
     return graph
 
 
+def load_candidate_graph(graph_file=GRAPH_FILE, zone_polygons=None):
+    """Load Candidate A GraphML, or download, annotate, and cache it once."""
+    graph_file = Path(graph_file)
+    if graph_file.is_file():
+        return normalize_graphml_road_attributes(ox.io.load_graphml(graph_file))
+
+    if zone_polygons is None:
+        zone_polygons, _, _ = load_zone_polygons()
+    graph = add_route_attributes(download_candidate_graph(), zone_polygons)
+    graph_file.parent.mkdir(parents=True, exist_ok=True)
+    ox.io.save_graphml(graph, graph_file)
+    return graph
+
+
 def get_nearest_node(graph, latitude, longitude):
     """Return the nearest OSM node and its straight-line snap distance."""
     node = ox.distance.nearest_nodes(graph, X=float(longitude), Y=float(latitude))
@@ -715,8 +729,7 @@ def build_candidate_a(refresh=False):
     """Load or download the Candidate A graph, then validate and visualize it."""
     zone_polygons, zone_names, zone_file = load_zone_polygons()
     if GRAPH_FILE.exists() and not refresh:
-        graph = ox.io.load_graphml(GRAPH_FILE)
-        normalize_graphml_road_attributes(graph)
+        graph = load_candidate_graph(GRAPH_FILE, zone_polygons)
     else:
         graph = download_candidate_graph()
 

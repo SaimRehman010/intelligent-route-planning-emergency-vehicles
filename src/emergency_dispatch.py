@@ -11,14 +11,24 @@ from pathlib import Path
 
 import osmnx as ox
 
-from src.astar import a_star_route
-from src.data.candidate_a_network import GRAPH_FILE, load_zone_polygons
-from src.data.historical_congestion_lookup import (
-    apply_historical_context,
-    build_historical_lookup,
-)
-from src.data.places import HOSPITAL_CACHE
-from src.dataset_loader import load_lahore_traffic_data
+try:  # Support both `python -m src.emergency_dispatch` and direct script imports.
+    from .astar import a_star_route
+    from .data.candidate_a_network import GRAPH_FILE, load_zone_polygons
+    from .data.historical_congestion_lookup import (
+        apply_historical_context,
+        build_historical_lookup,
+    )
+    from .data.places import HOSPITAL_CACHE
+    from .dataset_loader import load_lahore_traffic_data
+except ImportError:  # `python src/web_dashboard.py` puts src/ on sys.path.
+    from astar import a_star_route
+    from data.candidate_a_network import GRAPH_FILE, load_zone_polygons
+    from data.historical_congestion_lookup import (
+        apply_historical_context,
+        build_historical_lookup,
+    )
+    from data.places import HOSPITAL_CACHE
+    from dataset_loader import load_lahore_traffic_data
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
